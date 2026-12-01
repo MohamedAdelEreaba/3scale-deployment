@@ -1,0 +1,10 @@
+# Pushed by 02-deploy-3scale.sh to the Gitea repository lab-selfcheck (path manifests/) and synced by
+# the Argo CD Application lab-selfcheck: proves Gitea -> Argo CD -> cluster.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lab-selfcheck
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+data:
+  message: synced by Argo CD from Gitea

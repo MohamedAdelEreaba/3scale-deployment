@@ -1,0 +1,19 @@
+# Argo CD Application for the Gitea repository lab-selfcheck (credentials: the repo-creds Secret that
+# 01-dependencies.sh creates for every repository of the Gitea lab user).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: lab-selfcheck
+  namespace: argocd
+  labels: {app.kubernetes.io/part-of: 3scale-kind-lab}
+spec:
+  project: default
+  source:
+    repoURL: http://__GITEA_CONTAINER__:3000/__GITEA_ADMIN_USER__/lab-selfcheck.git
+    targetRevision: main
+    path: manifests
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: __DEMO_NAMESPACE__
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}

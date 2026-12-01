@@ -1,0 +1,23 @@
+# Example: an Argo CD Application that deploys the "apps/" folder of the sample Gitea repository
+# (demo-gitops, created empty by 01-dependencies.sh) into namespace "demo".
+# Argo CD already has credentials for every repository of the Gitea lab user (Secret
+# argocd/gitea-repo-creds). If you changed GITEA_CONTAINER, GITEA_ADMIN_USER or DEMO_NAMESPACE in
+# config.env, change the values below accordingly.
+#
+#   kubectl apply -f examples/argocd-application.yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: demo-gitops
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: http://3scale-lab-gitea:3000/lab-admin/demo-gitops.git
+    targetRevision: main
+    path: apps
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: demo
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}

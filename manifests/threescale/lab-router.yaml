@@ -1,0 +1,149 @@
+# Stand-in for the OpenShift router on kind (namespace threescale).
+#
+# 1. route-admitter: sets status.ingress[].conditions Admitted=True on every Route in the namespace.
+#    The APIManager only reports Available when its default Routes (backend, master, tenant admin and
+#    developer portals, APIcast staging/production) are admitted; zync and the operator create them,
+#    but nothing on kind admits them.
+# 2. lab-router: nginx on 80 and 443 (self-signed *.__WILDCARD_DOMAIN__ certificate, Secret
+#    lab-router-tls created by 01-dependencies.sh) that proxies by Host like the router would:
+#      master.*               -> system-master    (master portal, Master API)
+#      backend-3scale.*       -> backend-listener
+#      *-apicast-staging.*    -> apicast-staging
+#      *-apicast-production.* -> apicast-production
+#      *-admin.*              -> system-provider  (tenant admin portal and Admin API)
+#      anything else          -> system-developer (developer portal)
+#    It sends X-Forwarded-Proto: https because porta runs with FORCE_SSL=true (set by the operator)
+#    and would redirect plain http to https otherwise; the OpenShift router does the same for edge
+#    Routes. X-Forwarded-Host keeps the client's port, so portal redirects work through a
+#    port-forward on any local port. 01-dependencies.sh points *.__WILDCARD_DOMAIN__ at this Service
+#    in CoreDNS.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: route-admitter, namespace: threescale}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: route-admitter, namespace: threescale}
+rules:
+- apiGroups: [route.openshift.io]
+  resources: [routes]
+  verbs: [get, list, watch]
+- apiGroups: [route.openshift.io]
+  resources: [routes/status]
+  verbs: [get, patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: route-admitter, namespace: threescale}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: route-admitter}
+subjects: [{kind: ServiceAccount, name: route-admitter, namespace: threescale}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: route-admitter, namespace: threescale, labels: {app: route-admitter, app.kubernetes.io/part-of: 3scale-kind-lab}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: route-admitter}}
+  template:
+    metadata: {labels: {app: route-admitter}}
+    spec:
+      serviceAccountName: route-admitter
+      terminationGracePeriodSeconds: 1
+      containers:
+      - name: admitter
+        image: __IMG_K8S_TOOLS__
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 128Mi}}
+        command: [/bin/sh, -c]
+        args:
+        - |
+          trap 'exit 0' TERM
+          echo "admitting Routes in $NS every 10s"
+          while true; do
+            kubectl get routes -n "$NS" -o json \
+              | jq -r '.items[] | . as $r
+                       | select([($r.status.ingress // [])[] | select(.host == $r.spec.host)] | length == 0)
+                       | "\(.metadata.name) \(.spec.host)"' \
+              | while read -r name host; do
+                  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+                  patch=$(jq -cn --arg h "$host" --arg t "$now" --arg c "$CANONICAL" \
+                    '{status:{ingress:[{host:$h,routerName:"kind-lab",routerCanonicalHostname:$c,wildcardPolicy:"None",conditions:[{type:"Admitted",status:"True",lastTransitionTime:$t}]}]}}')
+                  kubectl patch route "$name" -n "$NS" --subresource=status --type=merge -p "$patch" >/dev/null \
+                    && echo "$now admitted $name ($host)"
+                done
+            sleep 10 & wait $!
+          done
+        env:
+        - name: NS
+          valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+        - {name: CANONICAL, value: router.__WILDCARD_DOMAIN__}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: lab-router, namespace: threescale, labels: {app.kubernetes.io/part-of: 3scale-kind-lab}}
+data:
+  default.conf: |
+    resolver kube-dns.kube-system.svc.cluster.local valid=10s ipv6=off;
+    # no query strings in the log: Admin API calls carry access_token there
+    log_format lab '$remote_addr [$time_local] "$request_method $scheme://$host$uri" $status $body_bytes_sent $request_time';
+    access_log /var/log/nginx/access.log lab;
+    map $host $lab_upstream {
+      ~^master\.                system-master.threescale.svc.cluster.local:3000;
+      ~^backend-3scale\.        backend-listener.threescale.svc.cluster.local:3000;
+      ~-apicast-staging\.       apicast-staging.threescale.svc.cluster.local:8080;
+      ~-apicast-production\.    apicast-production.threescale.svc.cluster.local:8080;
+      ~-admin\.                 system-provider.threescale.svc.cluster.local:3000;
+      default                   system-developer.threescale.svc.cluster.local:3000;
+    }
+    server {
+      listen 80 default_server;
+      listen 443 ssl default_server;
+      server_name _;
+      ssl_certificate     /tls/tls.crt;
+      ssl_certificate_key /tls/tls.key;
+      client_max_body_size 50m;
+      location = /lab-router/healthz { return 200 "ok\n"; }
+      location / {
+        proxy_pass http://$lab_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_read_timeout 300s;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: lab-router, namespace: threescale, labels: {app: lab-router, app.kubernetes.io/part-of: 3scale-kind-lab}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: lab-router}}
+  template:
+    metadata:
+      labels: {app: lab-router}
+      annotations:
+        # changes when the configuration or certificate changes, so the pods restart
+        3scale-kind-lab/config-hash: "__ROUTER_CONFIG_HASH__"
+    spec:
+      containers:
+      - name: nginx
+        image: __IMG_NGINX__
+        ports: [{containerPort: 80}, {containerPort: 443}]
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 128Mi}}
+        readinessProbe: {httpGet: {path: /lab-router/healthz, port: 80}, periodSeconds: 10}
+        volumeMounts:
+        - {name: conf, mountPath: /etc/nginx/conf.d}
+        - {name: tls, mountPath: /tls, readOnly: true}
+      volumes:
+      - {name: conf, configMap: {name: lab-router}}
+      - {name: tls, secret: {secretName: lab-router-tls}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: lab-router, namespace: threescale, labels: {app: lab-router}}
+spec:
+  selector: {app: lab-router}
+  ports:
+  - {name: http, port: 80, targetPort: 80}
+  - {name: https, port: 443, targetPort: 443}

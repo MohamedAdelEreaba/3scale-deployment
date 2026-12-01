@@ -1,0 +1,47 @@
+# 3scale operator 2.16 (upstream, built from __THREESCALE_OPERATOR_TAG__), installed without OLM and
+# cluster scoped. RBAC: rbac.yaml. CRDs: applied from the tag's bundle/manifests by 02-deploy-3scale.sh.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: 3scale-operator
+  namespace: 3scale-operator
+  labels: {app.kubernetes.io/part-of: 3scale-kind-lab}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: threescale-operator-controller-manager-v2
+  namespace: 3scale-operator
+  labels: {app: 3scale-api-management, control-plane: controller-manager, app.kubernetes.io/part-of: 3scale-kind-lab}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: 3scale-api-management, control-plane: controller-manager}
+  template:
+    metadata:
+      labels: {app: 3scale-api-management, control-plane: controller-manager}
+    spec:
+      serviceAccountName: 3scale-operator
+      terminationGracePeriodSeconds: 10
+      containers:
+      - name: manager
+        image: __THREESCALE_OPERATOR_IMAGE__
+        imagePullPolicy: IfNotPresent
+        command: [/manager]
+        args: [--enable-leader-election]
+        env:
+        # "" = all namespaces: the APIManager in threescale, capability CRs in any namespace
+        - {name: WATCH_NAMESPACE, value: ""}
+        # no OLM: skip the Subscription check and the requirements ConfigMap
+        - {name: PREFLIGHT_CHECKS_BYPASS, value: "true"}
+        # component image defaults (the 2.16 CSV defaults to :latest); the APIManager pins them too
+        - {name: RELATED_IMAGE_BACKEND, value: "__IMG_BACKEND__"}
+        - {name: RELATED_IMAGE_APICAST, value: "__IMG_APICAST__"}
+        - {name: RELATED_IMAGE_SYSTEM, value: "__IMG_SYSTEM__"}
+        - {name: RELATED_IMAGE_ZYNC, value: "__IMG_ZYNC__"}
+        - {name: RELATED_IMAGE_SYSTEM_MEMCACHED, value: "__IMG_MEMCACHED__"}
+        - {name: RELATED_IMAGE_ZYNC_POSTGRESQL, value: "__IMG_ZYNC_POSTGRESQL__"}
+        - {name: RELATED_IMAGE_SYSTEM_SEARCHD, value: "__IMG_SEARCHD__"}
+        resources:
+          requests: {cpu: 50m, memory: 128Mi}
+          limits: {memory: 512Mi}

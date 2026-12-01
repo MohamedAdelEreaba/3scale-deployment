@@ -1,0 +1,13 @@
+# 3scale-operator: the operator (cluster scoped, WATCH_NAMESPACE="")
+# threescale:      the APIManager, its databases, MinIO and the stand-in router
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: 3scale-operator
+  labels: {app.kubernetes.io/part-of: 3scale-kind-lab}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: threescale
+  labels: {app.kubernetes.io/part-of: 3scale-kind-lab}

@@ -1,0 +1,13 @@
+# Sets the sample application's user key from the Secret echo-api-app-keys (UserKey, created once by
+# 02-deploy-3scale.sh with a random value).
+# Applied only after the Application is Ready: in 2.16 an ApplicationAuth applied together with its
+# Application can reconcile before the Application has its 3scale ID, skip the key update, still
+# report Ready, and never run again (it is one-shot), leaving 3scale's generated key in place.
+# With Argo CD, put it in a later sync wave than the Application (see extras/ health checks).
+apiVersion: capabilities.3scale.net/v1beta1
+kind: ApplicationAuth
+metadata: {name: echo-api-demo-app-auth, namespace: __DEMO_NAMESPACE__, labels: {app.kubernetes.io/part-of: 3scale-kind-lab}}
+spec:
+  applicationCRName: echo-api-demo-app
+  generateSecret: false
+  authSecretRef: {name: echo-api-app-keys}

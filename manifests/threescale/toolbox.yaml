@@ -1,0 +1,23 @@
+# In-cluster shell for the lab scripts (curl, jq, kubectl). It mounts the operator-generated
+# system-seed Secret, so scripts can call the Admin API as http://3scale-admin.<domain> without the
+# token ever leaving the cluster or appearing in output.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: lab-toolbox, namespace: threescale, labels: {app: lab-toolbox, app.kubernetes.io/part-of: 3scale-kind-lab}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: lab-toolbox}}
+  template:
+    metadata: {labels: {app: lab-toolbox}}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 1
+      containers:
+      - name: toolbox
+        image: __IMG_K8S_TOOLS__
+        command: [/bin/sh, -c, "trap 'exit 0' TERM; sleep infinity & wait"]
+        resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 128Mi}}
+        volumeMounts: [{name: seed, mountPath: /seed, readOnly: true}]
+      volumes:
+      - name: seed
+        secret: {secretName: system-seed, defaultMode: 0400}

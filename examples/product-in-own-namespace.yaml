@@ -1,0 +1,34 @@
+# Example: a minimal Backend + Product in your own namespace.
+#
+# 1. Give the namespace a provider account Secret (the operator uses it to find the 3scale tenant):
+#      CR_NAMESPACES="demo team-a" SKIP_VALIDATION=1 ./02-deploy-3scale.sh
+#    (or copy demo/threescale-provider-account into the namespace yourself)
+# 2. kubectl apply -f examples/product-in-own-namespace.yaml
+# 3. kubectl -n team-a get backends,products    (SYNCED/Ready conditions)
+#
+# systemName values must be unique in the tenant. 3scale keeps a deleted product's systemName reserved
+# for a while, so use a new one if you delete and re-create quickly.
+apiVersion: capabilities.3scale.net/v1beta1
+kind: Backend
+metadata: {name: hello-backend, namespace: team-a}
+spec:
+  name: Hello Backend
+  systemName: hello_backend
+  privateBaseURL: http://echo-api.demo.svc.cluster.local:8080
+---
+apiVersion: capabilities.3scale.net/v1beta1
+kind: Product
+metadata: {name: hello-api, namespace: team-a}
+spec:
+  name: Hello API
+  systemName: hello_api
+  deployment:
+    apicastHosted:
+      authentication:
+        userkey: {authUserKey: user_key, credentials: query}
+  mappingRules:
+  - {httpMethod: GET, pattern: "/", metricMethodRef: hits, increment: 1, last: true}
+  backendUsages:
+    hello_backend: {path: /}
+  applicationPlans:
+    starter: {name: Starter, published: true}

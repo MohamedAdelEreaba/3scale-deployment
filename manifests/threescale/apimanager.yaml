@@ -1,0 +1,57 @@
+# APIManager 2.16 for kind: external databases (dependencies.yaml), S3 file storage on MinIO, no
+# resource requests/limits, one replica of everything, monitoring and PodDisruptionBudgets off.
+# Images pinned by digest from versions.env (__IMG_*__), wildcard domain from config.env.
+apiVersion: apps.3scale.net/v1alpha1
+kind: APIManager
+metadata:
+  name: apimanager
+  namespace: threescale
+  labels: {app.kubernetes.io/part-of: 3scale-kind-lab}
+spec:
+  wildcardDomain: __WILDCARD_DOMAIN__
+  resourceRequirementsEnabled: false
+  monitoring:
+    enabled: false
+  podDisruptionBudget:
+    enabled: false
+  externalComponents:
+    backend:
+      redis: true
+    system:
+      database: true
+      redis: true
+  apicast:
+    image: __IMG_APICAST__
+    managementAPI: status
+    stagingSpec:
+      replicas: 1
+    productionSpec:
+      replicas: 1
+  backend:
+    image: __IMG_BACKEND__
+    listenerSpec:
+      replicas: 1
+    workerSpec:
+      replicas: 1
+    cronSpec:
+      replicas: 1
+  system:
+    image: __IMG_SYSTEM__
+    memcachedImage: __IMG_MEMCACHED__
+    fileStorage:
+      simpleStorageService:
+        configurationSecretRef:
+          name: s3-filestorage
+    appSpec:
+      replicas: 1
+    sidekiqSpec:
+      replicas: 1
+    searchdSpec:
+      image: __IMG_SEARCHD__
+  zync:
+    image: __IMG_ZYNC__
+    postgreSQLImage: __IMG_ZYNC_POSTGRESQL__
+    appSpec:
+      replicas: 1
+    queSpec:
+      replicas: 1

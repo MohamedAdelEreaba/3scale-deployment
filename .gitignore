@@ -1,0 +1,12 @@
+# Pinned CLI tools downloaded by 01-dependencies.sh
+/bin/
+# Lab state if LAB_STATE_DIR is pointed inside the project (default: ~/.local/state/3scale-kind-lab)
+/.state/
+# Never commit generated credentials or kubeconfigs
+*.kubeconfig
+kubeconfig
+secrets.env
+*.key
+*.pem
+.env
+*.log

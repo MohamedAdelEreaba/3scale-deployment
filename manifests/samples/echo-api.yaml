@@ -1,0 +1,95 @@
+# Validation sample for 02-deploy-3scale.sh, and an example of the 3scale capability CRs.
+# An upstream (agnhost netexec: GET /echo?msg=x returns x), a Backend, a Product (user_key in the
+# query string, mapping rule GET /echo, application plan "basic"), a developer account with its admin
+# user, and an Application on the plan. Applied in the __DEMO_NAMESPACE__ namespace, which holds the
+# threescale-provider-account Secret.
+# Secrets created by the script (once, random values): echo-api-dev-password (DeveloperUser password)
+# and echo-api-app-keys (the application's user key, see application-auth.yaml).
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: echo-api, namespace: __DEMO_NAMESPACE__, labels: {app: echo-api, app.kubernetes.io/part-of: 3scale-kind-lab}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: echo-api}}
+  template:
+    metadata: {labels: {app: echo-api}}
+    spec:
+      containers:
+      - name: agnhost
+        image: __IMG_AGNHOST__
+        args: [netexec, --http-port=8080]
+        ports: [{containerPort: 8080}]
+        resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 64Mi}}
+        readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 10}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: echo-api, namespace: __DEMO_NAMESPACE__, labels: {app: echo-api}}
+spec:
+  selector: {app: echo-api}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: capabilities.3scale.net/v1beta1
+kind: Backend
+metadata: {name: echo-backend, namespace: __DEMO_NAMESPACE__, labels: {app.kubernetes.io/part-of: 3scale-kind-lab}}
+spec:
+  name: Echo Backend
+  systemName: echo_backend
+  description: Lab sample backend (agnhost netexec)
+  privateBaseURL: http://echo-api.__DEMO_NAMESPACE__.svc.cluster.local:8080
+  mappingRules:
+  - {httpMethod: GET, pattern: "/", metricMethodRef: hits, increment: 1, last: false}
+---
+apiVersion: capabilities.3scale.net/v1beta1
+kind: Product
+metadata: {name: echo-api, namespace: __DEMO_NAMESPACE__, labels: {app.kubernetes.io/part-of: 3scale-kind-lab}}
+spec:
+  name: Echo API
+  systemName: echo_api
+  description: Lab sample product
+  deployment:
+    apicastHosted:
+      authentication:
+        userkey:
+          authUserKey: user_key
+          credentials: query
+  mappingRules:
+  - {httpMethod: GET, pattern: "/echo", metricMethodRef: hits, increment: 1, last: true}
+  backendUsages:
+    echo_backend: {path: /}
+  applicationPlans:
+    basic:
+      name: Basic
+      published: true
+      setupFee: "0.00"
+      limits:
+      - period: minute
+        value: 600
+        metricMethodRef: {systemName: hits}
+---
+apiVersion: capabilities.3scale.net/v1beta1
+kind: DeveloperAccount
+metadata: {name: demo-developer, namespace: __DEMO_NAMESPACE__, labels: {app.kubernetes.io/part-of: 3scale-kind-lab}}
+spec:
+  orgName: Demo Developer
+---
+apiVersion: capabilities.3scale.net/v1beta1
+kind: DeveloperUser
+metadata: {name: demo-developer-admin, namespace: __DEMO_NAMESPACE__, labels: {app.kubernetes.io/part-of: 3scale-kind-lab}}
+spec:
+  username: demo-dev
+  email: demo-dev@example.com
+  role: admin
+  passwordCredentialsRef: {name: echo-api-dev-password}
+  developerAccountRef: {name: demo-developer}
+---
+apiVersion: capabilities.3scale.net/v1beta1
+kind: Application
+metadata: {name: echo-api-demo-app, namespace: __DEMO_NAMESPACE__, labels: {app.kubernetes.io/part-of: 3scale-kind-lab}}
+spec:
+  accountCR: {name: demo-developer}
+  productCR: {name: echo-api}
+  applicationPlanName: basic
+  name: echo-api-demo-app
+  description: Lab sample application
+  suspend: false

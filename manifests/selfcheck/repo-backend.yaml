@@ -1,0 +1,13 @@
+# Pushed with repo-configmap.yaml: a 3scale Backend managed by Argo CD. With the health checks from
+# extras/ installed, Argo CD reports it Healthy only once the operator has synced it to 3scale.
+apiVersion: capabilities.3scale.net/v1beta1
+kind: Backend
+metadata:
+  name: selfcheck-backend
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  name: Selfcheck Backend
+  systemName: selfcheck_backend
+  description: Managed by Argo CD from the lab-selfcheck repository
+  privateBaseURL: http://echo-api.__DEMO_NAMESPACE__.svc.cluster.local:8080

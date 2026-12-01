@@ -1,0 +1,8 @@
+# Promotes the sample product's staging configuration to production. One-shot: a ProxyConfigPromote
+# runs once; to promote a later change, create a new one (another name) after changing the Product.
+apiVersion: capabilities.3scale.net/v1beta1
+kind: ProxyConfigPromote
+metadata: {name: echo-api-promote, namespace: __DEMO_NAMESPACE__, labels: {app.kubernetes.io/part-of: 3scale-kind-lab}}
+spec:
+  productCRName: echo-api
+  production: true

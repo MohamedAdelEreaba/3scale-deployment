@@ -1,0 +1,105 @@
+# Argo CD health checks for the 3scale capability CRDs (capabilities.3scale.net) and for
+# ExternalSecret. Merge patch for the argocd-cm ConfigMap; 02-deploy-3scale.sh applies it when
+# ARGOCD_3SCALE_HEALTH_CHECKS=1 (the default). By hand:
+#   kubectl -n argocd patch configmap argocd-cm --type merge --patch-file extras/argocd-3scale-health-checks.yaml
+# (With the Argo CD operator / OpenShift GitOps, put the same Lua under spec.resourceHealthChecks of
+# the ArgoCD resource instead.)
+#
+# Why: Argo CD starts the next sync wave only when every resource of the current wave is Healthy.
+# Without a health check it treats a 3scale CR as Healthy as soon as it exists, before the operator
+# has reconciled it, so for example an Application could be applied before its Product exists in
+# 3scale, or an ApplicationAuth before its Application has a 3scale ID.
+#
+# Each check reports:
+#   Progressing  no status yet, status.observedGeneration behind metadata.generation (the operator has
+#                not processed the latest change), or Failed/Invalid/Orphan is True. A failure is
+#                reported as Progressing on purpose: Argo CD moves past a Degraded resource but waits
+#                on a Progressing one, so a broken CR holds the sync (until its timeout) instead of
+#                letting later waves run against it.
+#   Healthy      Synced (Backend, Product) or Ready (the other kinds) is True for the latest generation.
+#
+# Argo CD's Lua sandbox has no string library: the checks compare fields, never parse messages.
+data:
+  resource.customizations.health.capabilities.3scale.net_Backend: &threescaleCheck |
+    local hs = {}
+    hs.status = "Progressing"
+    hs.message = "Waiting for the 3scale operator to reconcile"
+    if obj.status == nil or obj.status.conditions == nil then
+      return hs
+    end
+    if obj.status.observedGeneration ~= nil and obj.status.observedGeneration ~= obj.metadata.generation then
+      hs.message = "Waiting for the 3scale operator to process the latest change"
+      return hs
+    end
+    for _, c in ipairs(obj.status.conditions) do
+      if (c.type == "Failed" or c.type == "Invalid" or c.type == "Orphan") and c.status == "True" then
+        hs.message = "HOLDING SYNC, " .. c.type .. ": " .. (c.message or "")
+        return hs
+      end
+    end
+    for _, c in ipairs(obj.status.conditions) do
+      if (c.type == "Synced" or c.type == "Ready") and c.status == "True" then
+        hs.status = "Healthy"
+        hs.message = c.type
+        return hs
+      end
+    end
+    return hs
+  resource.customizations.health.capabilities.3scale.net_Product: *threescaleCheck
+  resource.customizations.health.capabilities.3scale.net_DeveloperAccount: *threescaleCheck
+  resource.customizations.health.capabilities.3scale.net_DeveloperUser: *threescaleCheck
+  resource.customizations.health.capabilities.3scale.net_Application: *threescaleCheck
+  resource.customizations.health.capabilities.3scale.net_ApplicationAuth: *threescaleCheck
+  resource.customizations.health.capabilities.3scale.net_ActiveDoc: *threescaleCheck
+  resource.customizations.health.capabilities.3scale.net_CustomPolicyDefinition: *threescaleCheck
+  resource.customizations.health.capabilities.3scale.net_OpenAPI: *threescaleCheck
+  resource.customizations.health.capabilities.3scale.net_Tenant: *threescaleCheck
+  # A ProxyConfigPromote is one-shot. When the staging configuration is already in production the
+  # operator marks it Failed ("no product changes detected") with equal latestStagingVersion and
+  # latestProductionVersion: nothing to promote, reported Healthy. Any other failure holds the sync.
+  resource.customizations.health.capabilities.3scale.net_ProxyConfigPromote: |
+    local hs = {}
+    hs.status = "Progressing"
+    hs.message = "Waiting for the 3scale operator to promote"
+    if obj.status == nil or obj.status.conditions == nil then
+      return hs
+    end
+    for _, c in ipairs(obj.status.conditions) do
+      if c.type == "Ready" and c.status == "True" then
+        hs.status = "Healthy"
+        hs.message = "Promoted to production"
+        return hs
+      end
+    end
+    local st = obj.status.latestStagingVersion
+    local pr = obj.status.latestProductionVersion
+    for _, c in ipairs(obj.status.conditions) do
+      if c.type == "Failed" and c.status == "True" then
+        if st ~= nil and pr ~= nil and st > 0 and st == pr then
+          hs.status = "Healthy"
+          hs.message = "Nothing to promote: staging version " .. st .. " is already in production"
+          return hs
+        end
+        hs.message = "HOLDING SYNC, Failed: " .. (c.message or "")
+        return hs
+      end
+    end
+    return hs
+  # A Secret from Vault must exist before the CRs that read it: not Ready holds the sync.
+  resource.customizations.health.external-secrets.io_ExternalSecret: |
+    local hs = {}
+    hs.status = "Progressing"
+    hs.message = "Waiting for External Secrets to read the secret store"
+    if obj.status ~= nil and obj.status.conditions ~= nil then
+      for _, c in ipairs(obj.status.conditions) do
+        if c.type == "Ready" and c.status == "True" then
+          hs.status = "Healthy"
+          hs.message = "Secret synced"
+          return hs
+        end
+        if c.type == "Ready" then
+          hs.message = "HOLDING SYNC, " .. (c.reason or "") .. ": " .. (c.message or "")
+        end
+      end
+    end
+    return hs
