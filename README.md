@@ -403,6 +403,8 @@ docs/                       usage, OpenShift adaptations and operator behaviours
 
 ## License
 
+Licensed under the [Apache License, Version 2.0](LICENSE).
+
 Third-party content: the Route CRD (openshift/api) and the operator RBAC derived from
 3scale-operator are Apache-2.0. Images and tools are pulled from their upstream projects under their
 own licenses.
