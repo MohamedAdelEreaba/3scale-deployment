@@ -110,11 +110,14 @@ EOF
   cat <<EOF
 
    Browser setup for *.$WILDCARD_DOMAIN (pick one):
-   a) No admin rights: a separate browser profile that maps the names to 127.0.0.1
-      Windows (PowerShell):
-        & "\${env:ProgramFiles(x86)}\\Microsoft\\Edge\\Application\\msedge.exe" --user-data-dir="\$env:TEMP\\3scale-lab-browser" --host-resolver-rules="MAP *.$WILDCARD_DOMAIN 127.0.0.1" https://3scale-admin.$WILDCARD_DOMAIN$s
-      Linux:   google-chrome --user-data-dir=/tmp/3scale-lab-browser --host-resolver-rules="MAP *.$WILDCARD_DOMAIN 127.0.0.1" https://3scale-admin.$WILDCARD_DOMAIN$s
-      macOS:   open -na "Google Chrome" --args --user-data-dir=/tmp/3scale-lab-browser --host-resolver-rules="MAP *.$WILDCARD_DOMAIN 127.0.0.1"
+   a) No hosts file edit, no admin rights: a separate Edge/Chrome profile that maps the names to 127.0.0.1
+      (close all windows of that profile before running it again; README "Access from the laptop")
+      Windows (PowerShell), Edge:
+        & "\${env:ProgramFiles(x86)}\\Microsoft\\Edge\\Application\\msedge.exe" --user-data-dir="\$env:LOCALAPPDATA\\3scale-lab-browser" --host-resolver-rules="MAP *.$WILDCARD_DOMAIN 127.0.0.1" https://3scale-admin.$WILDCARD_DOMAIN$s
+      Windows (PowerShell), Chrome:
+        & "\$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe" --user-data-dir="\$env:LOCALAPPDATA\\3scale-lab-browser-chrome" --host-resolver-rules="MAP *.$WILDCARD_DOMAIN 127.0.0.1" https://3scale-admin.$WILDCARD_DOMAIN$s
+      Linux:   google-chrome --user-data-dir="\$HOME/.3scale-lab-browser" --host-resolver-rules="MAP *.$WILDCARD_DOMAIN 127.0.0.1" https://3scale-admin.$WILDCARD_DOMAIN$s
+      macOS:   open -na "Google Chrome" --args --user-data-dir="\$HOME/.3scale-lab-browser" --host-resolver-rules="MAP *.$WILDCARD_DOMAIN 127.0.0.1" https://3scale-admin.$WILDCARD_DOMAIN$s
    b) Admin rights: add to the hosts file (Windows: C:\\Windows\\System32\\drivers\\etc\\hosts, Linux/macOS: /etc/hosts)
         127.0.0.1 3scale-admin.$WILDCARD_DOMAIN master.$WILDCARD_DOMAIN 3scale.$WILDCARD_DOMAIN echo-api-3scale-apicast-staging.$WILDCARD_DOMAIN echo-api-3scale-apicast-production.$WILDCARD_DOMAIN
    c) curl: curl -k --resolve 3scale-admin.$WILDCARD_DOMAIN:$PORT_3SCALE_HTTPS:127.0.0.1 https://3scale-admin.$WILDCARD_DOMAIN$s/p/login

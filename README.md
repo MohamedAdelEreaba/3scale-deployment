@@ -22,7 +22,7 @@ both APIcast gateways, and a small GitOps platform around it: **Argo CD**, **Has
 - [Prerequisites and sizing](#prerequisites-and-sizing)
 - [Quick start](#quick-start)
 - [What the scripts do](#what-the-scripts-do)
-- [Access from the laptop](#access-from-the-laptop)
+- [Access from the laptop](#access-from-the-laptop) (including [3scale portals without editing the hosts file](#open-the-3scale-portals-without-editing-the-hosts-file-no-admin-rights-needed))
 - [Credentials and information](#credentials-and-information)
 - [Windows and WSL2 notes](#windows-and-wsl2-notes)
 - [Configuration](#configuration)
@@ -137,6 +137,9 @@ cd 3scale-kind-lab
 ./access.sh creds      # passwords and tokens (only when you ask)
 ```
 
+To open the 3scale portals in a browser **without editing the hosts file** (no admin rights), see
+[Open the 3scale portals without editing the hosts file](#open-the-3scale-portals-without-editing-the-hosts-file-no-admin-rights-needed).
+
 If a script stops with an error, fix the cause it prints and run the same script again: both are
 idempotent (a re-run repairs what is missing and changes nothing on a healthy lab). Logs:
 `~/.local/state/3scale-kind-lab/3scale-lab/logs/`.
@@ -210,35 +213,91 @@ when a pod restarts, and keep running after the shell exits):
 | Vault | `http://127.0.0.1:8200` | method *Token*, root token |
 | Gitea | `http://127.0.0.1:3000` | user `lab-admin`; published by Docker, no port-forward needed |
 
-All 3scale names go through one port (the lab-router), which routes by host name, so the browser must
-send the real name. Certificates are self-signed (expect a warning). Choose one way:
+Argo CD, Vault and Gitea use `127.0.0.1` addresses and open in any browser. The 3scale portals and
+APIcast are different: they all go through one port (the lab-router), which picks the portal or gateway
+by **host name**, so the browser must send the real name (`3scale-admin.3scale.lab.local`, ...), and
+that name must point to `127.0.0.1`. You do **not** need to edit the hosts file for this.
 
-**a) No admin rights: a dedicated browser profile with a resolver rule** (Edge or Chrome; the rule only
-applies to this separate profile):
+### Open the 3scale portals without editing the hosts file (no admin rights needed)
 
-```powershell
-# Windows PowerShell
-& "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe" `
-  --user-data-dir="$env:TEMP\3scale-lab-browser" `
-  --host-resolver-rules="MAP *.3scale.lab.local 127.0.0.1" `
-  https://3scale-admin.3scale.lab.local:9443
-# Chrome: "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" with the same arguments
-```
+Edge and Chrome can map host names themselves with `--host-resolver-rules`. Start them with a
+**separate profile** (`--user-data-dir`) that carries the rule; your normal browser, the hosts file and
+the rest of the system are not touched, and no administrator rights are needed.
 
-```bash
-# Linux
-google-chrome --user-data-dir=/tmp/3scale-lab-browser --host-resolver-rules="MAP *.3scale.lab.local 127.0.0.1" https://3scale-admin.3scale.lab.local:9443
-```
+1. Start the port-forwards (in WSL / Linux): `./access.sh start`
+2. Open the lab browser window.
 
-**b) Admin rights: hosts file entries** (`C:\Windows\System32\drivers\etc\hosts` on Windows, edited as
-administrator; `/etc/hosts` on Linux/macOS). Hosts files have no wildcards, so list every name you use:
+   **Windows** (PowerShell, as your normal user):
+
+   ```powershell
+   # Microsoft Edge
+   & "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe" `
+     --user-data-dir="$env:LOCALAPPDATA\3scale-lab-browser" `
+     --host-resolver-rules="MAP *.3scale.lab.local 127.0.0.1" `
+     https://3scale-admin.3scale.lab.local:9443
+
+   # Google Chrome
+   & "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" `
+     --user-data-dir="$env:LOCALAPPDATA\3scale-lab-browser-chrome" `
+     --host-resolver-rules="MAP *.3scale.lab.local 127.0.0.1" `
+     https://3scale-admin.3scale.lab.local:9443
+   ```
+
+   **Linux**:
+
+   ```bash
+   google-chrome --user-data-dir="$HOME/.3scale-lab-browser" \
+     --host-resolver-rules="MAP *.3scale.lab.local 127.0.0.1" https://3scale-admin.3scale.lab.local:9443
+   ```
+
+   **macOS**:
+
+   ```bash
+   open -na "Google Chrome" --args --user-data-dir="$HOME/.3scale-lab-browser" \
+     --host-resolver-rules="MAP *.3scale.lab.local 127.0.0.1" https://3scale-admin.3scale.lab.local:9443
+   ```
+
+3. Accept the certificate warning once per host name (self-signed): **Advanced** → **Continue to
+   3scale-admin.3scale.lab.local (unsafe)**. Repeat for `master.` and the other names you open.
+4. Log in with the users from `./access.sh creds`.
+
+In that window every `*.3scale.lab.local` name works: the admin, master and developer portals and
+the APIcast hosts of your products (`https://<product>-3scale-apicast-staging.3scale.lab.local:9443/...`).
+Open Argo CD, Vault and Gitea in tabs of the same window if you like.
+
+Good to know:
+
+- **Close every window of that profile before starting it again.** If the profile is already open,
+  the command only adds a window to it and the new arguments are ignored.
+- **Desktop shortcut** (Windows): right-click the desktop → *New* → *Shortcut*, and use as target:
+
+  ```
+  "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --user-data-dir="%LOCALAPPDATA%\3scale-lab-browser" --host-resolver-rules="MAP *.3scale.lab.local 127.0.0.1" https://3scale-admin.3scale.lab.local:9443
+  ```
+
+- If you changed `WILDCARD_DOMAIN` or `PORT_3SCALE_HTTPS` in `config.env`, use your values in the rule
+  and the URL. `./access.sh info` prints the commands with the values of your lab.
+- Firefox has no equivalent option; use Edge or Chrome for the 3scale portals.
+- Delete the profile folder (`%LOCALAPPDATA%\3scale-lab-browser`) to forget the lab's cookies and
+  accepted certificates.
+
+### Other ways
+
+**Hosts file** (needs administrator rights): `C:\Windows\System32\drivers\etc\hosts` on Windows,
+`/etc/hosts` on Linux/macOS. Hosts files have no wildcards, so list every name you use, including each
+product's APIcast hosts:
 
 ```
 127.0.0.1 3scale-admin.3scale.lab.local master.3scale.lab.local 3scale.3scale.lab.local
 127.0.0.1 echo-api-3scale-apicast-staging.3scale.lab.local echo-api-3scale-apicast-production.3scale.lab.local
 ```
 
-**c) curl** needs neither: `curl -k --resolve 3scale-admin.3scale.lab.local:9443:127.0.0.1 https://3scale-admin.3scale.lab.local:9443/p/login`
+**curl** needs neither, thanks to `--resolve`:
+
+```bash
+curl -k --resolve 3scale-admin.3scale.lab.local:9443:127.0.0.1 https://3scale-admin.3scale.lab.local:9443/p/login
+# Windows PowerShell: curl.exe with the same arguments
+```
 
 Ports below 1024 (`PORT_3SCALE_HTTPS=443`, so the URLs need no port) only work as root or with a
 lowered `net.ipv4.ip_unprivileged_port_start`.
