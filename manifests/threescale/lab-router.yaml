@@ -6,6 +6,7 @@
 #    but nothing on kind admits them.
 # 2. lab-router: nginx on 80 and 443 (self-signed *.__WILDCARD_DOMAIN__ certificate, Secret
 #    lab-router-tls created by 01-dependencies.sh) that proxies by Host like the router would:
+#      keycloak.*             -> keycloak         (namespace keycloak, OIDC issuer; manifests/keycloak)
 #      master.*               -> system-master    (master portal, Master API)
 #      backend-3scale.*       -> backend-listener
 #      *-apicast-staging.*    -> apicast-staging
@@ -87,6 +88,7 @@ data:
     log_format lab '$remote_addr [$time_local] "$request_method $scheme://$host$uri" $status $body_bytes_sent $request_time';
     access_log /var/log/nginx/access.log lab;
     map $host $lab_upstream {
+      ~^keycloak\.              keycloak.keycloak.svc.cluster.local:8080;
       ~^master\.                system-master.threescale.svc.cluster.local:3000;
       ~^backend-3scale\.        backend-listener.threescale.svc.cluster.local:3000;
       ~-apicast-staging\.       apicast-staging.threescale.svc.cluster.local:8080;

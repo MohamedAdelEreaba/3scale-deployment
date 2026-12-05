@@ -101,7 +101,28 @@ Products 2, DeveloperAccount/User 3, Application 4, ApplicationAuth 5, ProxyConf
 Vault dev mode keeps everything in memory: after the Vault pod restarts, run `./01-dependencies.sh`
 again and rewrite your secrets.
 
-## 4. Other useful commands
+## 4. OIDC Products with Keycloak
+
+1. A realm with the zync client and the audience scope (README "Keycloak and OIDC Products" explains both):
+
+   ```bash
+   . lib/common.sh; load_secrets
+   ZS=$(openssl rand -hex 16)
+   keycloak_realm team-a "$ZS"
+   secret_from demo team-a-issuer "issuerEndpoint=http://3scale-zync:$ZS@keycloak.$WILDCARD_DOMAIN/realms/team-a"
+   unset ZS
+   ```
+
+2. A Product with `authentication.oidc` (`issuerType: keycloak`, `issuerEndpointRef: {name: team-a-issuer}`,
+   `jwtClaimWithClientID: azp`, the flows its clients need) and an Application on it:
+   `manifests/samples/echo-oidc.yaml` is a template (apicastHosted; apicastSelfManaged takes the same
+   `authentication` block).
+3. zync creates the application's client in the realm; the client ID and secret are the application's
+   (`client_id`, `client_secret` in the Admin API). Get a token with the client credentials grant at
+   `http://keycloak.<domain>/realms/team-a/protocol/openid-connect/token` (inside the cluster, e.g. from
+   `deploy/lab-toolbox`) and call APIcast with `Authorization: Bearer <token>`.
+
+## 5. Other useful commands
 
 ```bash
 ./access.sh info                         # URLs, host names, browser setup (no secrets)

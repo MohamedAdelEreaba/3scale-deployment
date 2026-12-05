@@ -11,19 +11,20 @@
 #  6. Gitea container (admin user, API token, sample repository registered in Argo CD)
 #  7. 3scale dependencies: MySQL 8, backend Redis, system Redis, MinIO (S3), their Secrets
 #  8. OpenShift stand-ins: Route CRD, stub CRDs, route-admitter, lab-router, CoreDNS rewrite
+#  9. Keycloak (namespace keycloak, http://keycloak.<domain>): OIDC issuer for APIcast, target of zync
 #
 # Idempotent: run it again to repair; on a healthy lab it changes nothing. Configuration: config.env.
 set -Eeuo pipefail
 # shellcheck source=lib/common.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib/common.sh"
 
-if [ "${1:-}" = -h ] || [ "${1:-}" = --help ]; then sed -n '2,15p' "$0"; exit 0; fi
+if [ "${1:-}" = -h ] || [ "${1:-}" = --help ]; then sed -n '2,16p' "$0"; exit 0; fi
 start_log 01-dependencies
 CACHE=$LAB_STATE_DIR/cache
 mkdir -p "$CACHE"
 
 # ==================================================================================================
-step "1/8 preflight"
+step "1/9 preflight"
 fail_or_warn() { if [ "$SKIP_PREFLIGHT" = 1 ]; then warn "$* (SKIP_PREFLIGHT=1: continuing)"; else die "$* (set SKIP_PREFLIGHT=1 to continue anyway)"; fi; }
 [ "${BASH_VERSINFO[0]}" -ge 4 ] || die "bash 4 or newer is required (found $BASH_VERSION)"
 OS=$(lab_os) ARCH=$(lab_arch)
@@ -64,6 +65,18 @@ disk_kib=$(df -Pk "$D_ROOT" 2>/dev/null | awk 'NR==2 {print $4}' || true)
 if [ "$OS" = darwin ]; then info "disk: check Docker Desktop's disk limit (needs about ${MIN_FREE_DISK_GIB} GiB free)"
 elif [ $((disk_kib / 1024 / 1024)) -ge "$MIN_FREE_DISK_GIB" ]; then ok "free disk for Docker: $((disk_kib / 1024 / 1024)) GiB"
 else fail_or_warn "only $((disk_kib / 1024 / 1024)) GiB free for Docker ($D_ROOT), about $MIN_FREE_DISK_GIB GiB are needed"; fi
+# pinned images: a registry can delete a digest when its moving tag moves (quay.io/3scale/searchd:latest did);
+# found here, not 30 minutes later as an APIManager that never becomes Available
+img_missing=()
+for v in KIND_NODE_IMAGE $(compgen -v IMG_); do
+  img_err=$(timeout 60 docker manifest inspect "${!v}" 2>&1 >/dev/null) && continue
+  case "$img_err" in
+    *"no such manifest"*|*"manifest unknown"*|*"not found"*) img_missing+=("$v=${!v}") ;;
+    *) warn "could not check $v in its registry (${img_err:0:100})" ;;
+  esac
+done
+if [ ${#img_missing[@]} = 0 ]; then ok "pinned images resolve in their registries"
+else fail_or_warn "pinned image digests no longer exist upstream: ${img_missing[*]} (update versions.env: docs/troubleshooting.md)"; fi
 if [ "$OS" = linux ]; then
   w=$(cat /proc/sys/fs/inotify/max_user_watches 2>/dev/null || echo 0)
   n=$(cat /proc/sys/fs/inotify/max_user_instances 2>/dev/null || echo 0)
@@ -76,7 +89,7 @@ elif port_in_use "$GITEA_HTTP_PORT"; then die "port $GITEA_HTTP_PORT (GITEA_HTTP
 ok "preflight passed"
 
 # ==================================================================================================
-step "2/8 CLI tools into $LAB_BIN_DIR"
+step "2/9 CLI tools into $LAB_BIN_DIR"
 mkdir -p "$LAB_BIN_DIR"
 install_tool() { # NAME VERSION URL SHA256 [tgz:PATH-IN-ARCHIVE]
   local name=$1 ver=$2 url=$3 sum=$4 member=${5:-} stamp="$LAB_BIN_DIR/.$1.version" tmp
@@ -111,13 +124,13 @@ download() {
 }
 
 # ==================================================================================================
-step "3/8 lab passwords ($SECRETS_FILE, mode 600)"
-for s in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD MINIO_ROOT_PASSWORD VAULT_ROOT_TOKEN GITEA_ADMIN_PASSWORD; do ensure_secret "$s"; done
+step "3/9 lab passwords ($SECRETS_FILE, mode 600)"
+for s in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD MINIO_ROOT_PASSWORD VAULT_ROOT_TOKEN GITEA_ADMIN_PASSWORD KEYCLOAK_ADMIN_PASSWORD; do ensure_secret "$s"; done
 load_secrets
 ok "present: $(cut -d= -f1 "$SECRETS_FILE" | tr '\n' ' ')"
 
 # ==================================================================================================
-step "4/8 kind cluster $CLUSTER_NAME"
+step "4/9 kind cluster $CLUSTER_NAME"
 if cluster_exists; then
   if [ "$(docker inspect -f '{{.State.Running}}' "$KIND_NODE" 2>/dev/null)" != true ]; then
     info "node container $KIND_NODE is stopped: starting it"
@@ -135,7 +148,7 @@ quiet "nodes Ready" kubectl wait --for=condition=Ready node --all --timeout=300s
 ok "node Ready, Kubernetes $(kubectl version -o json | jq -r .serverVersion.gitVersion), KUBECONFIG=$KUBECONFIG"
 
 # ==================================================================================================
-step "5/8 Argo CD $ARGOCD_VERSION, External Secrets $ESO_CHART_VERSION, Vault chart $VAULT_CHART_VERSION"
+step "5/9 Argo CD $ARGOCD_VERSION, External Secrets $ESO_CHART_VERSION, Vault chart $VAULT_CHART_VERSION"
 kubectl create namespace argocd --dry-run=client -o yaml | quiet "namespace argocd" kubectl apply -f -
 download "https://raw.githubusercontent.com/argoproj/argo-cd/$ARGOCD_VERSION/manifests/install.yaml" "$ARGOCD_INSTALL_SHA256" "argocd-install-$ARGOCD_VERSION.yaml"
 quiet "Argo CD install" kubectl apply --server-side --force-conflicts -n argocd -f "$CACHE/argocd-install-$ARGOCD_VERSION.yaml"
@@ -192,7 +205,7 @@ wait_cond default clustersecretstore/vault Ready 120 || die "ClusterSecretStore 
 ok "ClusterSecretStore vault Ready"
 
 # ==================================================================================================
-step "6/8 Gitea $GITEA_CONTAINER on 127.0.0.1:$GITEA_HTTP_PORT (Docker network kind)"
+step "6/9 Gitea $GITEA_CONTAINER on 127.0.0.1:$GITEA_HTTP_PORT (Docker network kind)"
 gitea_create() {
   docker run -d --name "$GITEA_CONTAINER" --restart unless-stopped --network kind \
     --label "3scale-kind-lab.cluster=$CLUSTER_NAME" \
@@ -265,7 +278,7 @@ jq -n --arg url "$GITEA_IN_CLUSTER/$GITEA_ADMIN_USER/$GITEA_SAMPLE_REPO.git" --a
 ok "Argo CD knows $GITEA_IN_CLUSTER/$GITEA_ADMIN_USER/$GITEA_SAMPLE_REPO.git (credentials: Secret argocd/gitea-repo-creds)"
 
 # ==================================================================================================
-step "7/8 3scale dependencies (namespace $NS_3SCALE): MySQL 8, backend Redis, system Redis, MinIO"
+step "7/9 3scale dependencies (namespace $NS_3SCALE): MySQL 8, backend Redis, system Redis, MinIO"
 apply "$LAB_ROOT/manifests/threescale/namespaces.yaml"
 NS=$NS_3SCALE
 secret_from "$NS" lab-db-credentials "MYSQL_ROOT_PASSWORD=$MYSQL_ROOT_PASSWORD" MYSQL_USER=system \
@@ -283,7 +296,7 @@ apply "$LAB_ROOT/manifests/threescale/dependencies.yaml"
 rollout "$NS" deploy/system-mysql deploy/system-redis deploy/backend-redis deploy/minio
 
 # ==================================================================================================
-step "8/8 OpenShift stand-ins: Route CRD, stub CRDs, route-admitter, lab-router, CoreDNS"
+step "8/9 OpenShift stand-ins: Route CRD, stub CRDs, route-admitter, lab-router, CoreDNS"
 apply "$LAB_ROOT/manifests/openshift/route.openshift.io_routes.crd.yaml" "$LAB_ROOT/manifests/openshift/stub-crds.yaml"
 quiet "CRDs Established" kubectl wait --for=condition=Established --timeout=120s crd/routes.route.openshift.io \
   crd/deploymentconfigs.apps.openshift.io crd/clusterversions.config.openshift.io crd/imagestreams.image.openshift.io
@@ -307,13 +320,25 @@ rollout "$NS" deploy/route-admitter deploy/lab-router
 
 # CoreDNS: *.<wildcard domain> -> the lab-router Service (block between "# 3scale-kind-lab" markers)
 corefile=$(kubectl -n kube-system get configmap coredns -o jsonpath='{.data.Corefile}')
-RULE="rewrite stop name regex ^(.+)\\.${WILDCARD_DOMAIN//./\\.}\\.\$ lab-router.$NS.svc.cluster.local. answer auto"
+# and NXDOMAIN, answered here, for the search-list variants of cluster and lab names
+# (<name>.svc.cluster.local.<host search domain>): forwarded upstream, a corporate resolver
+# sometimes answers them NOERROR without data, which makes musl (alpine) resolvers give up
+# on the real name ("Could not resolve host ... answer with no data").
+WD_RE=${WILDCARD_DOMAIN//./\\.}
+RULE="rewrite stop name regex ^(.+)\\.$WD_RE\\.\$ lab-router.$NS.svc.cluster.local. answer auto
+template ANY ANY {
+    match ^.+\\.(cluster\\.local|$WD_RE)\\.[^.].*\$
+    rcode NXDOMAIN
+    fallthrough
+}"
 new_corefile=$(printf '%s\n' "$corefile" | RULE=$RULE awk '
   /# 3scale-kind-lab begin/ {skip = 1; next}
   /# 3scale-kind-lab end/   {skip = 0; next}
   skip {next}
   {print}
-  /^[ \t]*ready[ \t]*$/ && !done {print "    # 3scale-kind-lab begin"; print "    " ENVIRON["RULE"]; print "    # 3scale-kind-lab end"; done = 1}')
+  /^[ \t]*ready[ \t]*$/ && !done {
+    print "    # 3scale-kind-lab begin"; n = split(ENVIRON["RULE"], r, "\n"); for (i = 1; i <= n; i++) print "    " r[i]
+    print "    # 3scale-kind-lab end"; done = 1}')
 grep -q '3scale-kind-lab begin' <<<"$new_corefile" || die "could not find the 'ready' line in the CoreDNS Corefile"
 if [ "$new_corefile" != "$corefile" ]; then
   printf '%s\n' "$new_corefile" > "$LAB_STATE_DIR/Corefile"
@@ -321,13 +346,35 @@ if [ "$new_corefile" != "$corefile" ]; then
     -p "$(jq -cn --rawfile c "$LAB_STATE_DIR/Corefile" '{data:{Corefile:$c}}')"
   quiet "restart CoreDNS" kubectl -n kube-system rollout restart deploy/coredns
   rollout kube-system deploy/coredns
-  ok "CoreDNS: *.$WILDCARD_DOMAIN -> lab-router.$NS.svc.cluster.local"
+  ok "CoreDNS: *.$WILDCARD_DOMAIN -> lab-router.$NS.svc.cluster.local; search-list variants answered NXDOMAIN"
 else
   ok "CoreDNS already rewrites *.$WILDCARD_DOMAIN"
 fi
 dns_ok() { [ "$(kubectl -n "$NS" exec deploy/route-admitter -- curl -s -m 5 "http://lab-check.$WILDCARD_DOMAIN/lab-router/healthz")" = ok ]; }
 retry 90 5 dns_ok || die "lab-check.$WILDCARD_DOMAIN does not reach the lab-router from inside the cluster"
 ok "in-cluster: http://<anything>.$WILDCARD_DOMAIN reaches lab-router"
+
+# ==================================================================================================
+step "9/9 Keycloak (namespace $NS_KEYCLOAK, $KEYCLOAK_URL)"
+if [ "$KEYCLOAK" = 1 ]; then
+  kubectl create namespace "$NS_KEYCLOAK" --dry-run=client -o yaml | quiet "namespace $NS_KEYCLOAK" kubectl apply -f -
+  secret_from "$NS_KEYCLOAK" keycloak-admin "password=$KEYCLOAK_ADMIN_PASSWORD"
+  apply "$LAB_ROOT/manifests/keycloak/keycloak.yaml"
+  rollout "$NS_KEYCLOAK" deploy/keycloak
+  # through the lab-router by name, as APIcast and zync reach it; the issuer must be that same URL
+  kc_issuer_ok() {
+    local d
+    d=$(kubectl -n "$NS" exec deploy/route-admitter -- curl -s -m 10 "$KEYCLOAK_URL/realms/master/.well-known/openid-configuration")
+    [ "$(jq -r .issuer <<<"$d" 2>/dev/null)" = "$KEYCLOAK_URL/realms/master" ]
+  }
+  retry 180 5 kc_issuer_ok || die "$KEYCLOAK_URL/realms/master/.well-known/openid-configuration does not answer with that issuer"
+  ok "OIDC discovery through lab-router: issuer $KEYCLOAK_URL/realms/master"
+  kc_admin_ok() { [ "$(keycloak_api GET /realms/master | tail -n 1)" = 200 ]; }
+  retry 60 5 kc_admin_ok || die "the Keycloak admin API refuses user admin (keycloak-data was created with another password? delete the PVC keycloak/keycloak-data and run again)"
+  ok "admin API answers for user admin (password KEYCLOAK_ADMIN_PASSWORD in $SECRETS_FILE)"
+else
+  ok "skipped (KEYCLOAK=0)"
+fi
 
 # ==================================================================================================
 step "dependencies ready ($(elapsed))"
@@ -343,6 +390,7 @@ cat <<EOF
    Vault        namespace vault        dev mode, KV v2 at secret/, ClusterSecretStore "vault"
    Gitea        $GITEA_URL   user $GITEA_ADMIN_USER, repository $GITEA_SAMPLE_REPO
    3scale deps  namespace $NS_3SCALE: system-mysql, system-redis, backend-redis, minio, lab-router
+   Keycloak     namespace $NS_KEYCLOAK   $KEYCLOAK_URL in the cluster (KEYCLOAK=$KEYCLOAK)
    State        $LAB_STATE_DIR   Log: $LOG_FILE
 
    Next: ./02-deploy-3scale.sh

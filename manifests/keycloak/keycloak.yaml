@@ -1,0 +1,69 @@
+# Keycloak for OIDC Products: the issuer APIcast validates tokens against, and the server zync
+# creates one client per 3scale application in.
+#
+# In the cluster it answers as http://keycloak.__WILDCARD_DOMAIN__ through the lab-router, so APIcast,
+# zync and the lab scripts use the same issuer URL that tokens carry (KC_HOSTNAME fixes it).
+# Plain http, not https: zync (3scale 2.16) checks TLS against its image's CA bundle and the operator
+# reverts any volume added to zync-que, so it cannot be made to trust the lab's self-signed
+# certificate. An OpenShift cluster uses https with a trusted certificate instead.
+#
+# Dev mode (start-dev): the H2 database lives on the keycloak-data volume, so realms survive a pod
+# restart. Admin console from the laptop: ./access.sh start, then http://127.0.0.1:__PORT_KEYCLOAK__/admin/
+# (user admin, password: ./access.sh creds). Realms are created by the scripts that use them
+# (02-deploy-3scale.sh creates the sample realm "lab").
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: keycloak
+  labels: {app.kubernetes.io/part-of: 3scale-kind-lab}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: keycloak-data, namespace: keycloak, labels: {app.kubernetes.io/part-of: 3scale-kind-lab}}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: keycloak, namespace: keycloak, labels: {app: keycloak, app.kubernetes.io/part-of: 3scale-kind-lab}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}          # one writer on the H2 file
+  selector: {matchLabels: {app: keycloak}}
+  template:
+    metadata: {labels: {app: keycloak}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {fsGroup: 0}
+      containers:
+      - name: keycloak
+        image: __IMG_KEYCLOAK__
+        args: [start-dev]
+        env:
+        - {name: KC_HOSTNAME, value: "http://keycloak.__WILDCARD_DOMAIN__"}
+        - {name: KC_HOSTNAME_ADMIN, value: "http://127.0.0.1:__PORT_KEYCLOAK__"}
+        - {name: KC_HTTP_ENABLED, value: "true"}
+        - {name: KC_HEALTH_ENABLED, value: "true"}
+        - {name: KC_BOOTSTRAP_ADMIN_USERNAME, value: admin}
+        - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+          valueFrom: {secretKeyRef: {name: keycloak-admin, key: password}}
+        - {name: JAVA_OPTS_KC_HEAP, value: "-XX:MaxRAMPercentage=65 -XX:InitialRAMPercentage=25"}
+        ports:
+        - {name: http, containerPort: 8080}
+        - {name: management, containerPort: 9000}
+        resources: {requests: {cpu: 100m, memory: 640Mi}, limits: {memory: 1536Mi}}
+        startupProbe: {httpGet: {path: /health/started, port: 9000}, periodSeconds: 5, failureThreshold: 60}
+        readinessProbe: {httpGet: {path: /health/ready, port: 9000}, periodSeconds: 10}
+        livenessProbe: {httpGet: {path: /health/live, port: 9000}, periodSeconds: 20, failureThreshold: 6}
+        volumeMounts: [{name: data, mountPath: /opt/keycloak/data}]
+      volumes:
+      - name: data
+        persistentVolumeClaim: {claimName: keycloak-data}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: keycloak, namespace: keycloak, labels: {app: keycloak}}
+spec:
+  selector: {app: keycloak}
+  ports: [{name: http, port: 8080, targetPort: 8080}]

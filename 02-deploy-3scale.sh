@@ -10,6 +10,7 @@
 #  3. APIManager (system, backend, zync, APIcast staging + production); waits for Available
 #  4. threescale-provider-account Secret in every CR_NAMESPACES namespace, Argo CD health checks
 #  5. validation: Admin API, sample capability CRs, traffic through APIcast staging and production,
+#     Keycloak + zync + APIcast OIDC (realm lab, Product echo-oidc; KEYCLOAK=1),
 #     Vault -> External Secrets, Gitea -> Argo CD -> cluster; results in the state directory
 #
 # Needs ./01-dependencies.sh first. Idempotent: run it again to repair or re-validate.
@@ -17,7 +18,7 @@ set -Eeuo pipefail
 # shellcheck source=lib/common.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib/common.sh"
 
-if [ "${1:-}" = -h ] || [ "${1:-}" = --help ]; then sed -n '2,17p' "$0"; exit 0; fi
+if [ "${1:-}" = -h ] || [ "${1:-}" = --help ]; then sed -n '2,18p' "$0"; exit 0; fi
 start_log 02-deploy-3scale
 NS=$NS_3SCALE
 
@@ -216,6 +217,36 @@ if [ -n "${STG_HOST:-}" ]; then
   check "staging: GET /echo with the user key -> 200" expect_code 200 180 "http://$STG_HOST/echo?msg=lab&user_key=$USER_KEY"
   check "staging: wrong user key -> 403" expect_code 403 30 "http://$STG_HOST/echo?msg=lab&user_key=wrong-key"
   check "staging: no user key -> 403" expect_code 403 30 "http://$STG_HOST/echo?msg=lab"
+fi
+
+if [ "$KEYCLOAK" = 1 ]; then
+  info "-- Keycloak, zync and APIcast OIDC (realm lab, Product echo-oidc: manifests/samples/echo-oidc.yaml)"
+  ensure_secret KEYCLOAK_LAB_ZYNC_SECRET; load_secrets
+  check "Keycloak realm lab with client 3scale-zync and the 3scale-audience scope" keycloak_realm lab "$KEYCLOAK_LAB_ZYNC_SECRET"
+  secret_from "$D" echo-oidc-issuer "issuerEndpoint=http://3scale-zync:$KEYCLOAK_LAB_ZYNC_SECRET@keycloak.$WILDCARD_DOMAIN/realms/lab"
+  apply "$LAB_ROOT/manifests/samples/echo-oidc.yaml"
+  check "product/echo-oidc Synced=True" wait_cond "$D" "product.$G/echo-oidc" Synced 300
+  check "application/echo-oidc-app Ready=True" wait_cond "$D" "application.$G/echo-oidc-app" Ready 300
+  OIDC_APP=$( [ -n "$AID" ] && admin_api GET "/admin/api/accounts/$AID/applications.json" \
+    | jq -c '[.applications[].application | select(.name == "echo-oidc-app")][0] // empty' 2>/dev/null || true)
+  OIDC_CID=$(jq -r '.client_id // empty' <<<"$OIDC_APP" 2>/dev/null || true)
+  check "3scale gave echo-oidc-app a client ID and secret" test -n "$OIDC_CID"
+  zync_client_ok() { [ "$(keycloak_api GET "/realms/lab/clients?clientId=$OIDC_CID" | sed '$d' | jq 'length' 2>/dev/null)" = 1 ]; }
+  check "zync created client $OIDC_CID in Keycloak realm lab" retry 180 5 zync_client_ok
+  # token and calls from the toolbox; client secret and token go through curl's config on stdin
+  tbi() { kubectl -n "$NS" exec -i deploy/lab-toolbox -- "$@"; }
+  kc_token() { printf 'user = "%s:%s"\n' "$1" "$2" | tbi curl -s -m 20 -K - -d grant_type=client_credentials \
+    "$KEYCLOAK_URL/realms/lab/protocol/openid-connect/token" | jq -r '.access_token // empty' 2>/dev/null; }
+  OIDC_STG="echo-oidc-3scale-apicast-staging.$WILDCARD_DOMAIN"
+  bearer_code() { printf 'header = "Authorization: Bearer %s"\n' "$1" | tbi curl -s -o /dev/null -m 20 -w '%{http_code}' -K - "http://$OIDC_STG/echo?msg=lab"; }
+  oidc_ok() { [ "$(bearer_code "$(kc_token "$OIDC_CID" "$(jq -r .client_secret <<<"$OIDC_APP")")")" = 200 ]; }
+  check "staging: GET /echo with a Keycloak token of echo-oidc-app -> 200" retry 180 5 oidc_ok
+  check "staging: no token -> 403" expect_code 403 30 "http://$OIDC_STG/echo?msg=lab"
+  forged_ok() { local t; t=$(kc_token "$OIDC_CID" "$(jq -r .client_secret <<<"$OIDC_APP")"); [ "$(bearer_code "${t%.*}.AAAA")" = 403 ]; }
+  check "staging: token with a forged signature -> 403" forged_ok
+  unknown_ok() { [ "$(bearer_code "$(kc_token 3scale-zync "$KEYCLOAK_LAB_ZYNC_SECRET")")" = 403 ]; }
+  check "staging: valid token of a client 3scale does not know (3scale-zync) -> 403" unknown_ok
+  unset OIDC_APP
 fi
 
 info "-- Vault -> External Secrets"

@@ -35,6 +35,7 @@ namespace in `CR_NAMESPACES`).
                          backend-3scale.<domain>        ──► backend-listener:3000
                          *-apicast-staging.<domain>     ──► apicast-staging:8080
                          *-apicast-production.<domain>  ──► apicast-production:8080
+                         keycloak.<domain>              ──► keycloak.keycloak:8080 (OIDC issuer)
                          *-admin.<domain>               ──► system-provider:3000
                          anything else                  ──► system-developer:3000
 ```
@@ -44,6 +45,15 @@ Inside the cluster CoreDNS answers every `*.<domain>` name with the lab-router S
 CD hooks or any pod can use `http://3scale-admin.<domain>` (the `adminURL` of the provider Secret).
 From the laptop, `./access.sh start` forwards a local port to lab-router; the browser needs the names
 mapped to 127.0.0.1 (README, "Browser access").
+
+The same block makes CoreDNS answer **NXDOMAIN itself** for `<name>.cluster.local.<anything>` and
+`<name>.<domain>.<anything>` (a `template` rule). Pods resolve with `ndots:5`, so a name such as
+`keycloak.3scale.lab.local` is first tried with every search domain, the last one being the host's
+(`<name>.<host search domain>`), which CoreDNS forwards to the host resolver. A corporate resolver sometimes
+answers such a name NOERROR without an address; the musl resolver of alpine images then stops and reports
+the real name as unresolvable (`curl: (6) Could not resolve host ... answer with no data`). Observed in the
+lab as about 1 failed lookup in 50 at times, in the toolbox pod and the route-admitter. On OpenShift the
+nodes' search domains differ; nothing of this is needed there.
 
 ## Operator behaviours worth knowing
 
@@ -75,6 +85,19 @@ Found while building this lab against the real 2.16.4 operator:
   promotion therefore reaches production within about 5 minutes.
 - Creating a DeveloperAccount through the CR also runs 3scale's default signup, which may create an
   extra application on the seeded default product for the new account.
+- **Every Application gets an ownerReference to its DeveloperAccount** (the DeveloperUser too). Argo CD
+  prunes only objects without owners, so an Application removed from Git stays in the cluster and in
+  3scale; deleting the DeveloperAccount takes its Applications with it (garbage collection).
+- **OIDC: zync creates one Keycloak client per application** (client ID and secret = the application's),
+  with `fullScopeAllowed: false`, using the client in the Product's issuer endpoint
+  (`<client>:<secret>@<host>/realms/<realm>`, needs `realm-management` `manage-clients`). zync checks TLS
+  against its image's CA bundle; the operator 2.16 has no setting for another CA and reverts volumes
+  added to `zync-que`. Keycloak 17+ paths (`/realms/...`, no `/auth`) work.
+- **APIcast 2.16 requires an `aud` claim** in OIDC tokens and answers `403 Authentication failed`
+  without one (the reason is logged only at debug level). With zync's `fullScopeAllowed: false` clients,
+  Keycloak's usual `aud: account` is missing: add an Audience mapper as a realm default client scope
+  (`keycloak_realm` in `lib/common.sh` does). APIcast takes the client ID from `azp`
+  (`jwtClaimWithClientID`), so the `aud` value itself is not checked.
 
 ## Updating the operator version
 
