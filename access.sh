@@ -20,6 +20,7 @@ FORWARDS=(
   "argocd argocd svc/argocd-server $PORT_ARGOCD 443"
   "vault vault svc/vault $PORT_VAULT 8200"
 )
+if [ "$KEYCLOAK" = 1 ]; then FORWARDS+=("keycloak $NS_KEYCLOAK svc/keycloak $PORT_KEYCLOAK 8080"); fi
 port_suffix() { [ "$PORT_3SCALE_HTTPS" = 443 ] || printf ':%s' "$PORT_3SCALE_HTTPS"; }
 pf_pid() { cat "$PF_DIR/$1.pid" 2>/dev/null || true; }
 pf_running() { local p; p=$(pf_pid "$1"); [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
@@ -70,12 +71,12 @@ status() {
     if pf_running "$name"; then
       if port_in_use "$lport"; then state="running, answering"; else state="running, not answering yet"; fi
     else state=stopped; fi
-    printf '   %-7s 127.0.0.1:%-6s -> %s/%s:%s  %s\n' "$name" "$lport" "$ns" "$target" "$rport" "$state"
+    printf '   %-8s 127.0.0.1:%-6s -> %s/%s:%s  %s\n' "$name" "$lport" "$ns" "$target" "$rport" "$state"
   done
   if docker inspect -f '{{.State.Running}}' "$GITEA_CONTAINER" 2>/dev/null | grep -q true; then
-    printf '   %-7s 127.0.0.1:%-6s -> container %s (published by Docker)  running\n' gitea "$GITEA_HTTP_PORT" "$GITEA_CONTAINER"
+    printf '   %-8s 127.0.0.1:%-6s -> container %s (published by Docker)  running\n' gitea "$GITEA_HTTP_PORT" "$GITEA_CONTAINER"
   else
-    printf '   %-7s 127.0.0.1:%-6s -> container %s  not running\n' gitea "$GITEA_HTTP_PORT" "$GITEA_CONTAINER"
+    printf '   %-8s 127.0.0.1:%-6s -> container %s  not running\n' gitea "$GITEA_HTTP_PORT" "$GITEA_CONTAINER"
   fi
 }
 
@@ -90,6 +91,13 @@ urls() {
    Argo CD               https://127.0.0.1:$PORT_ARGOCD   (user admin)
    Vault                 http://127.0.0.1:$PORT_VAULT    (token login)
    Gitea                 http://127.0.0.1:$GITEA_HTTP_PORT    (user $GITEA_ADMIN_USER, repo $GITEA_SAMPLE_REPO)
+EOF
+  if [ "$KEYCLOAK" = 1 ]; then cat <<EOF
+   Keycloak admin        http://127.0.0.1:$PORT_KEYCLOAK/admin/   (user admin; realm lab holds the OIDC sample)
+   Keycloak issuer       $KEYCLOAK_URL/realms/<realm>   (in the cluster only; tokens carry this iss)
+EOF
+  fi
+  cat <<EOF
    The 3scale names need a browser setup (./access.sh info). Self-signed certificates. Secrets: ./access.sh creds
 EOF
 }
@@ -101,7 +109,7 @@ info_cmd() {
    Kubeconfig   export KUBECONFIG=$KUBECONFIG
                 (or: eval "\$(./access.sh env)" for KUBECONFIG and the pinned tools on PATH)
    State        $LAB_STATE_DIR   (passwords, certificates, logs; mode 700)
-   Namespaces   threescale (APIManager), 3scale-operator, argocd, vault, external-secrets,
+   Namespaces   threescale (APIManager), 3scale-operator, argocd, vault, external-secrets, keycloak,
                 $CR_NAMESPACES (capability CRs, Secret threescale-provider-account)
 
    URLs after "./access.sh start":
@@ -137,6 +145,10 @@ creds() {
   printf '   %-24s %s\n' "Vault root token" "$VAULT_ROOT_TOKEN"
   printf '   %-24s user %s  password %s\n' "Gitea" "$GITEA_ADMIN_USER" "$GITEA_ADMIN_PASSWORD"
   printf '   %-24s %s\n' "Gitea API token" "$(cat "$GITEA_TOKEN_FILE" 2>/dev/null)"
+  if [ "$KEYCLOAK" = 1 ]; then
+    printf '   %-24s user admin  password %s\n' "Keycloak (master realm)" "${KEYCLOAK_ADMIN_PASSWORD:-}"
+    printf '   %-24s %s\n' "Keycloak lab 3scale-zync" "${KEYCLOAK_LAB_ZYNC_SECRET:-(set by 02-deploy-3scale.sh)}"
+  fi
   printf '   %-24s %s\n' "Sample app user_key" "$(kubectl -n "$DEMO_NAMESPACE" get secret echo-api-app-keys -o jsonpath='{.data.UserKey}' 2>/dev/null | b64d)"
   printf '   %-24s %s\n' "MySQL / MinIO" "see $SECRETS_FILE"
 }

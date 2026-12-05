@@ -178,6 +178,86 @@ admin_api() {
     curl -s -X "$m" "http://3scale-admin.$d$p${s}access_token=$(cat /seed/ADMIN_ACCESS_TOKEN)" "$@"' sh "$WILDCARD_DOMAIN" "$@"
 }
 
+# --- Keycloak -------------------------------------------------------------------------------------
+NS_KEYCLOAK=keycloak
+KEYCLOAK_URL=http://keycloak.$WILDCARD_DOMAIN          # issuer base; the same name inside the cluster
+# keycloak_api METHOD PATH [JSON]: Keycloak admin REST API (/admin<PATH>) as the master realm admin,
+# called from the route-admitter pod. The admin password and the body go through stdin, never argv.
+# Prints the response body, then the HTTP status on a last line of its own (000: no answer).
+keycloak_api() {
+  # shellcheck disable=SC2016
+  { printf '%s\n' "$KEYCLOAK_ADMIN_PASSWORD"; printf '%s' "${3:-}"; } \
+    | kubectl -n "$NS_3SCALE" exec -i deploy/route-admitter -- sh -c '
+        IFS= read -r pw; body=$(cat); kc=http://keycloak.keycloak.svc.cluster.local.:8080  # trailing dot: no search list
+        for i in 1 2 3 4 5; do
+          tok=$(printf %s "$pw" | curl -fsS -m 20 --data-urlencode password@- -d grant_type=password -d client_id=admin-cli \
+                -d username=admin "$kc/realms/master/protocol/openid-connect/token" | jq -re .access_token) && break
+          [ $i = 5 ] && { printf "\n000\n"; exit 0; }; sleep 2
+        done
+        for i in 1 2 3; do  # retried only when there was no HTTP answer at all
+          if [ -n "$body" ]; then
+            out=$(printf %s "$body" | curl -sS -m 30 -X "$1" -H "Authorization: Bearer $tok" -H "Content-Type: application/json" \
+              --data-binary @- -w "\n%{http_code}" "$kc/admin$2")
+          else
+            out=$(curl -sS -m 30 -X "$1" -H "Authorization: Bearer $tok" -w "\n%{http_code}" "$kc/admin$2")
+          fi
+          [ "${out##*
+}" != 000 ] && break; sleep 2
+        done
+        printf "%s\n" "$out"' sh "$1" "$2"
+}
+# keycloak_realm REALM ZYNC_SECRET [recreate]: make sure realm REALM exists with
+#  - the confidential client 3scale-zync (secret ZYNC_SECRET), whose service account holds
+#    realm-management manage-clients, view-clients and query-clients: what zync needs to create one
+#    client per 3scale application. The issuer endpoint for 3scale is then
+#    http://3scale-zync:<secret>@keycloak.<domain>/realms/REALM.
+#  - the realm default client scope 3scale-audience (Audience mapper, aud "apicast" in access tokens).
+#    APIcast 2.16 refuses a token without an aud claim, and zync creates its clients with
+#    fullScopeAllowed false, so the usual aud "account" (from the default roles) is missing.
+#    Clients that already exist get the scope too.
+# An existing realm is kept (the client secret is set again), or deleted first with "recreate".
+keycloak_realm() {
+  local realm=$1 code body id sid c
+  code=$(keycloak_api GET "/realms/$realm" | tail -n 1)
+  if [ "$code" = 200 ] && [ "${3:-}" = recreate ]; then
+    [ "$(keycloak_api DELETE "/realms/$realm" | tail -n 1)" = 204 ] || return 1
+    code=404
+  fi
+  case $code in
+    404)
+      body=$(REALM=$realm ZS=$2 jq -cn '{
+        realm: env.REALM, enabled: true, accessTokenLifespan: 300,
+        clients: [{clientId: "3scale-zync", name: "3scale zync", enabled: true, publicClient: false,
+                   clientAuthenticatorType: "client-secret", secret: env.ZS, serviceAccountsEnabled: true,
+                   standardFlowEnabled: false, implicitFlowEnabled: false, directAccessGrantsEnabled: false}],
+        users: [{username: "service-account-3scale-zync", enabled: true, serviceAccountClientId: "3scale-zync",
+                 clientRoles: {"realm-management": ["manage-clients", "view-clients", "query-clients"]}}]}')
+      [ "$(keycloak_api POST /realms "$body" | tail -n 1)" = 201 ] || return 1 ;;
+    200)
+      id=$(keycloak_api GET "/realms/$realm/clients?clientId=3scale-zync" | sed '$d' | jq -r '.[0].id // empty')
+      [ -n "$id" ] || return 1
+      body=$(ZS=$2 jq -cn '{clientId: "3scale-zync", secret: env.ZS}')
+      [ "$(keycloak_api PUT "/realms/$realm/clients/$id" "$body" | tail -n 1)" = 204 ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  sid=$(keycloak_api GET "/realms/$realm/client-scopes" | sed '$d' | jq -r '.[] | select(.name == "3scale-audience") | .id')
+  if [ -z "$sid" ]; then
+    body=$(jq -cn '{name: "3scale-audience", protocol: "openid-connect",
+      description: "aud claim for APIcast (it refuses tokens without one)",
+      attributes: {"include.in.token.scope": "false", "display.on.consent.screen": "false"},
+      protocolMappers: [{name: "apicast audience", protocol: "openid-connect", protocolMapper: "oidc-audience-mapper",
+        config: {"included.custom.audience": "apicast", "access.token.claim": "true", "id.token.claim": "false",
+                 "introspection.token.claim": "true"}}]}')
+    [ "$(keycloak_api POST "/realms/$realm/client-scopes" "$body" | tail -n 1)" = 201 ] || return 1
+    sid=$(keycloak_api GET "/realms/$realm/client-scopes" | sed '$d' | jq -r '.[] | select(.name == "3scale-audience") | .id')
+  fi
+  # 409: already a default scope (a second run)
+  case $(keycloak_api PUT "/realms/$realm/default-default-client-scopes/$sid" | tail -n 1) in 204|409) ;; *) return 1 ;; esac
+  for c in $(keycloak_api GET "/realms/$realm/clients" | sed '$d' | jq -r '.[] | select(.bearerOnly | not) | .id'); do
+    keycloak_api PUT "/realms/$realm/clients/$c/default-client-scopes/$sid" >/dev/null
+  done
+}
+
 # retry TIMEOUT INTERVAL CMD...: run CMD until it succeeds
 retry() {
   local end=$((SECONDS + $1)) iv=$2; shift 2
