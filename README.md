@@ -32,6 +32,7 @@ both APIcast gateways, and a small GitOps platform around it: **Argo CD**, **Has
 - [Versions](#versions)
 - [Teardown](#teardown)
 - [Project layout](#project-layout)
+- [Versioning and branches](#versioning-and-branches)
 - More: [docs/usage.md](docs/usage.md) · [docs/openshift-adaptations.md](docs/openshift-adaptations.md) · [docs/troubleshooting.md](docs/troubleshooting.md)
 
 ## Architecture
@@ -531,7 +532,25 @@ manifests/selfcheck/        Vault/External Secrets and Gitea/Argo CD self-check
 extras/                     Argo CD health checks for the 3scale capability CRDs
 examples/                   generic examples (ExternalSecret, Argo CD Application, Product in another namespace)
 docs/                       usage, OpenShift adaptations and operator behaviours, troubleshooting
+VERSION, CHANGELOG.md       current release and release notes (see Versioning and branches)
 ```
+
+## Versioning and branches
+
+Releases follow [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`): the current version is in
+[`VERSION`](VERSION), and every release is an annotated tag `vX.Y.Z` with its notes in
+[`CHANGELOG.md`](CHANGELOG.md) ([Keep a Changelog](https://keepachangelog.com/) format).
+
+| Branch | Purpose |
+|---|---|
+| `main` | Released code only; every merge into it is tagged `vX.Y.Z` |
+| `feature/<topic>` | New work, cut from `main` (for example `feature/keycloak-oidc`) |
+| `fix/<topic>` | Bug fixes, cut from `main`; released as a patch version |
+| `release/vX.Y.Z` | Cut from the finished feature or fix branch: bumps `VERSION`, adds the `CHANGELOG.md` entry, then merged into `main` with a merge commit and tagged |
+
+Commit messages use [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`,
+`docs:`, `chore:`), which map to the changelog sections. A release is merged only after a fresh lab
+(`PURGE=1 ./teardown.sh -y`, then `01` and `02`) passes all validation checks.
 
 ## License
 
