@@ -20,6 +20,7 @@ cat ~/.local/state/3scale-kind-lab/3scale-lab/validation-results.txt
 | `scripts have Windows (CRLF) line endings` | The repository was cloned on Windows with `core.autocrlf=true`. Clone inside WSL, or `git config --global core.autocrlf input` and clone again. |
 | `port ... is in use` | Change `GITEA_HTTP_PORT` / `PORT_*` (environment or `config.env`) and use the same values for every script. |
 | Operator image build fails | Needs internet access to `mirror.gcr.io` (Go base image), `proxy.golang.org` and `gcr.io` (distroless). Behind a proxy, configure Docker's proxy settings. See `logs/operator-build.log`. |
+| `pinned image digests no longer exist upstream` (01 preflight), or `ErrImagePull ... not found` | The registry deleted a pinned digest when its moving tag moved (happened to `searchd:latest`). Look up the tag's current digest, e.g. `docker buildx imagetools inspect quay.io/3scale/searchd:latest` or `curl -s 'https://quay.io/api/v1/repository/3scale/searchd/tag/?specificTag=latest' \| jq -r '.tags[0].manifest_digest'`, set it in `versions.env` (or export `IMG_SEARCHD=...`), and run the scripts again. |
 | `ImagePullBackOff` | Registry or rate-limit problem (Docker Hub: MinIO, Gitea, Vault images). Wait and run the script again; check `kubectl describe pod`. |
 | APIManager not Available after 30 min | Look at pods in `threescale`: `system-app` waits for MySQL and `system-app-pre` (database seeding); `zync-que` creates the Routes. `TIMEOUT_APIMANAGER=3600` for slow machines. |
 | `too many open files` in pod logs | Raise inotify limits: `sudo sysctl fs.inotify.max_user_watches=524288 fs.inotify.max_user_instances=512` (persist in `/etc/sysctl.d/`). |
@@ -54,7 +55,8 @@ its data (MySQL, Redis and MinIO use persistent volumes on the node).
   no `setsid` needed), but only Linux/WSL2 was validated.
 - **Moving upstream tags.** The 3scale component images only have moving tags (`3scale-2.16-stable`,
   `searchd:latest`); the lab pins the digests it was validated with. If an upstream digest is
-  garbage-collected, update the `IMG_*` values in `versions.env`. The operator's Dockerfile uses
+  garbage-collected (quay.io deletes the previous `searchd:latest` digest as soon as the tag moves),
+  `01-dependencies.sh` stops in its preflight; update the `IMG_*` values in `versions.env`. The operator's Dockerfile uses
   base images by tag (`golang:1.22.8`, `distroless/static:nonroot`).
 - **Bitnami legacy MinIO image.** MinIO no longer publishes container images; the lab uses the frozen
   `bitnamilegacy/minio` build. Any S3-compatible store works (Secret `s3-filestorage`).

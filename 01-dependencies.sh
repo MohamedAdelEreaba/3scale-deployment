@@ -65,6 +65,18 @@ disk_kib=$(df -Pk "$D_ROOT" 2>/dev/null | awk 'NR==2 {print $4}' || true)
 if [ "$OS" = darwin ]; then info "disk: check Docker Desktop's disk limit (needs about ${MIN_FREE_DISK_GIB} GiB free)"
 elif [ $((disk_kib / 1024 / 1024)) -ge "$MIN_FREE_DISK_GIB" ]; then ok "free disk for Docker: $((disk_kib / 1024 / 1024)) GiB"
 else fail_or_warn "only $((disk_kib / 1024 / 1024)) GiB free for Docker ($D_ROOT), about $MIN_FREE_DISK_GIB GiB are needed"; fi
+# pinned images: a registry can delete a digest when its moving tag moves (quay.io/3scale/searchd:latest did);
+# found here, not 30 minutes later as an APIManager that never becomes Available
+img_missing=()
+for v in KIND_NODE_IMAGE $(compgen -v IMG_); do
+  img_err=$(timeout 60 docker manifest inspect "${!v}" 2>&1 >/dev/null) && continue
+  case "$img_err" in
+    *"no such manifest"*|*"manifest unknown"*|*"not found"*) img_missing+=("$v=${!v}") ;;
+    *) warn "could not check $v in its registry (${img_err:0:100})" ;;
+  esac
+done
+if [ ${#img_missing[@]} = 0 ]; then ok "pinned images resolve in their registries"
+else fail_or_warn "pinned image digests no longer exist upstream: ${img_missing[*]} (update versions.env: docs/troubleshooting.md)"; fi
 if [ "$OS" = linux ]; then
   w=$(cat /proc/sys/fs/inotify/max_user_watches 2>/dev/null || echo 0)
   n=$(cat /proc/sys/fs/inotify/max_user_instances 2>/dev/null || echo 0)

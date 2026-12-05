@@ -483,7 +483,7 @@ digest where the upstream tag moves).
 | backend (apisonator) | `quay.io/3scale/apisonator:3scale-2.16-stable` | moving tag, digest `sha256:4d17863a5bcc...` |
 | APIcast | `quay.io/3scale/apicast:3scale-2.16-stable` | moving tag, digest `sha256:cdb86c626127...` |
 | zync | `quay.io/3scale/zync:3scale-2.16.4-GA` | digest `sha256:d5c1fff1a3ff...` |
-| searchd | `quay.io/3scale/searchd:latest` | moving tag (no 2.16 tag published), digest `sha256:8b706ff0ab7c...` |
+| searchd | `quay.io/3scale/searchd:latest` | moving tag (no 2.16 tag published), digest `sha256:31cad47ab79b...` (re-pinned 2026-12-05: quay.io deleted the previous digest when `latest` moved; `01-dependencies.sh` checks every pinned image) |
 | memcached | `mirror.gcr.io/library/memcached:1.5` | operator default, by digest |
 | zync database | `quay.io/sclorg/postgresql-15-c8s:20240731-b455357` | operator default, by digest |
 | system database | `quay.io/sclorg/mysql-80-c9s:20260701` (MySQL 8.0) | by digest |
