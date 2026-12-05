@@ -307,13 +307,25 @@ rollout "$NS" deploy/route-admitter deploy/lab-router
 
 # CoreDNS: *.<wildcard domain> -> the lab-router Service (block between "# 3scale-kind-lab" markers)
 corefile=$(kubectl -n kube-system get configmap coredns -o jsonpath='{.data.Corefile}')
-RULE="rewrite stop name regex ^(.+)\\.${WILDCARD_DOMAIN//./\\.}\\.\$ lab-router.$NS.svc.cluster.local. answer auto"
+# and NXDOMAIN, answered here, for the search-list variants of cluster and lab names
+# (<name>.svc.cluster.local.<host search domain>): forwarded upstream, a corporate resolver
+# sometimes answers them NOERROR without data, which makes musl (alpine) resolvers give up
+# on the real name ("Could not resolve host ... answer with no data").
+WD_RE=${WILDCARD_DOMAIN//./\\.}
+RULE="rewrite stop name regex ^(.+)\\.$WD_RE\\.\$ lab-router.$NS.svc.cluster.local. answer auto
+template ANY ANY {
+    match ^.+\\.(cluster\\.local|$WD_RE)\\.[^.].*\$
+    rcode NXDOMAIN
+    fallthrough
+}"
 new_corefile=$(printf '%s\n' "$corefile" | RULE=$RULE awk '
   /# 3scale-kind-lab begin/ {skip = 1; next}
   /# 3scale-kind-lab end/   {skip = 0; next}
   skip {next}
   {print}
-  /^[ \t]*ready[ \t]*$/ && !done {print "    # 3scale-kind-lab begin"; print "    " ENVIRON["RULE"]; print "    # 3scale-kind-lab end"; done = 1}')
+  /^[ \t]*ready[ \t]*$/ && !done {
+    print "    # 3scale-kind-lab begin"; n = split(ENVIRON["RULE"], r, "\n"); for (i = 1; i <= n; i++) print "    " r[i]
+    print "    # 3scale-kind-lab end"; done = 1}')
 grep -q '3scale-kind-lab begin' <<<"$new_corefile" || die "could not find the 'ready' line in the CoreDNS Corefile"
 if [ "$new_corefile" != "$corefile" ]; then
   printf '%s\n' "$new_corefile" > "$LAB_STATE_DIR/Corefile"
@@ -321,7 +333,7 @@ if [ "$new_corefile" != "$corefile" ]; then
     -p "$(jq -cn --rawfile c "$LAB_STATE_DIR/Corefile" '{data:{Corefile:$c}}')"
   quiet "restart CoreDNS" kubectl -n kube-system rollout restart deploy/coredns
   rollout kube-system deploy/coredns
-  ok "CoreDNS: *.$WILDCARD_DOMAIN -> lab-router.$NS.svc.cluster.local"
+  ok "CoreDNS: *.$WILDCARD_DOMAIN -> lab-router.$NS.svc.cluster.local; search-list variants answered NXDOMAIN"
 else
   ok "CoreDNS already rewrites *.$WILDCARD_DOMAIN"
 fi
