@@ -4,10 +4,11 @@ A complete **community (upstream) 3scale API Management 2.16** lab on your lapto
 [kind](https://kind.sigs.k8s.io/), in two commands. It runs the real upstream 3scale operator (built
 from the `3scale-2.16.4-GA` release tag, no OLM, nothing from registry.redhat.io), an APIManager with
 both APIcast gateways, and a small GitOps platform around it: **Argo CD**, **HashiCorp Vault**,
-**External Secrets Operator** and **Gitea**.
+**External Secrets Operator** and **Gitea**, plus **Keycloak** as the OIDC issuer for OIDC Products
+(zync creates the clients of 3scale applications in it, APIcast validates its tokens).
 
 ```bash
-./01-dependencies.sh     # tools, cluster, Argo CD, Vault, External Secrets, Gitea, 3scale dependencies
+./01-dependencies.sh     # tools, cluster, Argo CD, Vault, External Secrets, Gitea, 3scale dependencies, Keycloak
 ./02-deploy-3scale.sh    # 3scale operator + APIManager + APIcast, then validates everything
 ./access.sh start        # port-forwards; then open the URLs it prints
 ```
@@ -22,6 +23,7 @@ both APIcast gateways, and a small GitOps platform around it: **Argo CD**, **Has
 - [Prerequisites and sizing](#prerequisites-and-sizing)
 - [Quick start](#quick-start)
 - [What the scripts do](#what-the-scripts-do)
+- [Keycloak and OIDC Products](#keycloak-and-oidc-products)
 - [Access from the laptop](#access-from-the-laptop) (including [3scale portals without editing the hosts file](#open-the-3scale-portals-without-editing-the-hosts-file-no-admin-rights-needed))
 - [Credentials and information](#credentials-and-information)
 - [Windows and WSL2 notes](#windows-and-wsl2-notes)
@@ -38,7 +40,7 @@ both APIcast gateways, and a small GitOps platform around it: **Argo CD**, **Has
 flowchart LR
   subgraph laptop["Laptop (Linux or Windows + WSL2)"]
     browser["Browser / curl"]
-    pf["./access.sh port-forwards<br/>127.0.0.1:9443 / 8443 / 8200"]
+    pf["./access.sh port-forwards<br/>127.0.0.1:9443 / 8443 / 8200 / 8180"]
     gitea["Gitea container<br/>127.0.0.1:3000"]
     subgraph kind["kind cluster 3scale-lab (one node)"]
       subgraph platform["Platform"]
@@ -56,11 +58,14 @@ flowchart LR
       end
       op["3scale operator 2.16<br/>(namespace 3scale-operator)"]
       crs["capability CRs<br/>(namespace demo, ...)"]
+      kc["Keycloak (namespace keycloak)<br/>keycloak.3scale.lab.local"]
     end
   end
   browser --> pf --> router
   browser --> gitea
-  router --> system & backend & apicast
+  router --> system & backend & apicast & kc
+  zync -->|clients of OIDC apps| kc
+  apicast -->|OIDC discovery, JWKS| kc
   system --> deps
   backend --> deps
   op -->|reconciles| ts
@@ -80,7 +85,8 @@ Plain-text view:
    ├─ Gitea container (Docker network "kind", 127.0.0.1:3000) ◄── Argo CD   lab-router (nginx, *.3scale.lab.local)
    │                                                                  │       ├─ master./3scale-admin./3scale.  ─► system (porta)
    └─ kind cluster "3scale-lab" ──────────────────────────────────────┤       ├─ backend-3scale.               ─► backend
-        argocd · vault (dev) · external-secrets (ClusterSecretStore)   │       └─ *-apicast-staging/production. ─► APIcast
+        argocd · vault (dev) · external-secrets (ClusterSecretStore)   │       ├─ *-apicast-staging/production. ─► APIcast
+        keycloak (dev mode, http) ◄── zync, APIcast                    │       └─ keycloak.                     ─► Keycloak
         3scale-operator (cluster scoped) ── reconciles ──► threescale: APIManager + MySQL 8, Redis x2, MinIO
         demo: capability CRs (Backend, Product, Application, ...) + threescale-provider-account Secret
 ```
@@ -98,7 +104,7 @@ small stand-ins (Route CRD, stub CRDs, route-admitter, lab-router, a CoreDNS rew
 | Docker | Docker Engine in Linux/WSL2, or Docker Desktop with WSL integration. Your user must be able to run `docker` (member of the `docker` group, or root). |
 | Host commands | `bash` 4+, `curl`, `git`, `openssl`, `tar`, `awk`, `sed`, `grep`, `base64`, `sort` (present on standard Ubuntu). Everything else (kind, kubectl, helm, jq) is downloaded into `./bin`, checksum verified; no `sudo` needed. |
 | Network | Internet access to github.com, dl.k8s.io, get.helm.sh, helm.releases.hashicorp.com, quay.io, docker.io, ghcr.io, registry.k8s.io, mirror.gcr.io, gcr.io, public.ecr.aws, proxy.golang.org |
-| Memory | **about 6 GiB** used by the running lab (measured, see below). The preflight wants **8 GiB free** before creating the cluster. 16 GB laptops: give WSL2 at least 12 GB. |
+| Memory | **about 6 GiB** used by the running lab, **about 7 GiB with Keycloak** (measured, see below). The preflight wants **8 GiB free** before creating the cluster. 16 GB laptops: give WSL2 at least 12 GB. |
 | CPU | 4+ cores (peaks during the first start, idle afterwards) |
 | Disk | about 13 GB (9.5 GB of images inside the node, the 0.9 GB node image, Docker build cache of the operator build); the preflight wants 20 GiB free |
 | inotify limits | `fs.inotify.max_user_instances` **512** recommended (Ubuntu default 128). With more than one kind cluster on the machine, 128 makes pods fail with `too many open files` (seen while testing this lab next to two other clusters): `sudo sysctl fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288`; persist it in `/etc/sysctl.d/99-kind.conf`. The preflight warns when the limits are low. |
@@ -111,6 +117,7 @@ Measured on a 14-CPU / 15.4 GiB WSL2 host (Ubuntu 24.04, Docker 28.3), after a c
 | kind node container (`docker stats`, includes page cache) | 5.6-5.7 GiB |
 | Gitea container | 170-180 MiB |
 | Increase of "used" memory on the host (`free`) | 4.4 GiB |
+| Keycloak pod (cgroup, includes page cache; part of the node's figure when `KEYCLOAK=1`) | about 0.95 GiB (measured 2 Dec 2026; the figures above were taken before Keycloak was added) |
 
 | Step | Duration (first run) | Re-run on a healthy lab |
 |---|---|---|
@@ -166,8 +173,13 @@ idempotent (a re-run repairs what is missing and changes nothing on a healthy la
 7. **3scale dependencies** in namespace `threescale`: MySQL 8.0, backend Redis 7, system Redis 7,
    MinIO (S3 file storage) and the Secrets the APIManager expects.
 8. **OpenShift stand-ins**: Route CRD, stub CRDs (DeploymentConfig, ClusterVersion, ImageStream),
-   route-admitter, lab-router (self-signed `*.3scale.lab.local` certificate) and the CoreDNS rewrite;
+   route-admitter, lab-router (self-signed `*.3scale.lab.local` certificate) and the CoreDNS rewrite (plus
+   NXDOMAIN for the search-list variants of cluster and lab names, see docs/openshift-adaptations.md);
    checks that `http://<anything>.3scale.lab.local` reaches the lab-router inside the cluster.
+9. **Keycloak** (`KEYCLOAK=1`, the default) in namespace `keycloak`: dev mode, data on a volume, admin
+   user `admin` with a generated password; reachable in the cluster as `http://keycloak.3scale.lab.local`
+   through the lab-router. Checks that OIDC discovery answers with that issuer and that the admin API
+   accepts the lab admin. See [Keycloak and OIDC Products](#keycloak-and-oidc-products).
 
 ### `02-deploy-3scale.sh`
 
@@ -188,6 +200,10 @@ idempotent (a re-run repairs what is missing and changes nothing on a healthy la
      and the same objects present in 3scale (Admin API), with the application's key from the Secret;
    - traffic through **APIcast staging and production**: `200` with the key, `403` with a wrong key and
      without a key;
+   - **Keycloak, zync and OIDC** (`KEYCLOAK=1`): realm `lab` with the client `3scale-zync`, the OIDC
+     Product `echo-oidc` and its Application `echo-oidc-app` (`manifests/samples/echo-oidc.yaml`); zync
+     creates the application's client in the realm; through APIcast staging a token of that client gets
+     `200`, and no token, a forged signature, or a valid token of a client 3scale does not know get `403`;
    - **Vault -> External Secrets**: a fresh random value written to Vault appears in a Secret (compared
      by hash);
    - **Gitea -> Argo CD -> cluster**: a repository `lab-selfcheck` with a ConfigMap and a 3scale Backend,
@@ -196,6 +212,57 @@ idempotent (a re-run repairs what is missing and changes nothing on a healthy la
    - Finally it prints the summary below (`./access.sh info`).
 
 The sample objects stay in place as a reference; a re-run re-validates them without creating new ones.
+
+## Keycloak and OIDC Products
+
+Keycloak is the issuer of OIDC Products (`authentication.oidc`, `issuerType: keycloak`). Three parties
+use it, all inside the cluster and all by the name `keycloak.3scale.lab.local` (CoreDNS sends it to the
+lab-router, which forwards it to Keycloak), so the issuer in every token is the URL 3scale is configured
+with:
+
+| Who | What it does with Keycloak |
+|---|---|
+| 3scale (porta) | stores the Product's **issuer endpoint** `http://3scale-zync:<secret>@keycloak.3scale.lab.local/realms/<realm>` (from the Secret named by `issuerEndpointRef`, key `issuerEndpoint`) |
+| zync | logs in as the client `3scale-zync` and creates **one client per 3scale application** (client ID = the application's client ID, secret = its client secret, flows from the Product's `authenticationFlow`) |
+| APIcast | reads the realm's OIDC discovery and keys, verifies each token's signature, issuer, expiry and `aud`, takes the client ID from `azp`, and asks 3scale whether that application may call |
+
+**A realm for 3scale** needs the client `3scale-zync` (confidential, service account with
+`realm-management` roles `manage-clients`, `view-clients`, `query-clients`) and an **audience** in access
+tokens. `lib/common.sh` has a helper that sets up both:
+
+```bash
+. lib/common.sh; load_secrets
+keycloak_realm my-realm "$(openssl rand -hex 16)"     # prints nothing; exit code 0 on success
+# then the issuer endpoint for 3scale: http://3scale-zync:<that secret>@keycloak.3scale.lab.local/realms/my-realm
+keycloak_api GET /realms/my-realm/clients | sed '$d' | jq -r '.[].clientId'   # admin REST API, last line = HTTP status
+```
+
+**Why the audience scope.** APIcast 2.16 refuses a token without an `aud` claim (`'aud' claim is
+required`, visible only at log level debug; the caller just gets `403 Authentication failed`). Keycloak
+usually puts `aud: account` in tokens through the default roles, but zync creates its clients with
+`fullScopeAllowed: false`, so those roles, and the audience with them, are not in the token. The helper
+adds the realm default client scope `3scale-audience` (an Audience mapper, `aud: apicast`); clients zync
+creates later get it automatically. Any Keycloak used with zync and APIcast 2.16 needs an equivalent.
+
+**Why http.** zync checks TLS certificates against its image's CA bundle, and the operator reverts any
+volume added to `zync-que`, so zync cannot be made to trust the lab's self-signed certificate. On
+OpenShift the issuer is `https://` with a trusted certificate; nothing else differs.
+
+The validation sample (`02-deploy-3scale.sh`) does all of it once: realm `lab`, Secret
+`demo/echo-oidc-issuer`, Product `echo-oidc`, Application `echo-oidc-app`. To try it by hand (from WSL):
+
+```bash
+. lib/common.sh; load_secrets
+APP=$(admin_api GET "/admin/api/applications.json" | jq -c '.applications[].application | select(.name=="echo-oidc-app")')
+TOKEN=$(printf 'user = "%s:%s"\n' "$(jq -r .client_id <<<"$APP")" "$(jq -r .client_secret <<<"$APP")" \
+  | kubectl -n threescale exec -i deploy/lab-toolbox -- curl -s -K - -d grant_type=client_credentials \
+      "$KEYCLOAK_URL/realms/lab/protocol/openid-connect/token" | jq -r .access_token)
+printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | kubectl -n threescale exec -i deploy/lab-toolbox -- \
+  curl -s -K - "http://echo-oidc-3scale-apicast-staging.$WILDCARD_DOMAIN/echo?msg=hi"     # -> hi
+```
+
+Admin console from the laptop: `./access.sh start`, then `http://127.0.0.1:8180/admin/` (user `admin`,
+password from `./access.sh creds`). `KEYCLOAK=0` leaves Keycloak out (and skips its validation).
 
 ## Access from the laptop
 
@@ -211,9 +278,10 @@ when a pod restarts, and keep running after the shell exits):
 | Sample API, production | `https://echo-api-3scale-apicast-production.3scale.lab.local:9443/echo?msg=hi&user_key=<key>` | |
 | Argo CD | `https://127.0.0.1:8443` | user `admin` |
 | Vault | `http://127.0.0.1:8200` | method *Token*, root token |
+| Keycloak admin console | `http://127.0.0.1:8180/admin/` | user `admin`; the token issuer stays `http://keycloak.3scale.lab.local` |
 | Gitea | `http://127.0.0.1:3000` | user `lab-admin`; published by Docker, no port-forward needed |
 
-Argo CD, Vault and Gitea use `127.0.0.1` addresses and open in any browser. The 3scale portals and
+Argo CD, Vault, Keycloak and Gitea use `127.0.0.1` addresses and open in any browser. The 3scale portals and
 APIcast are different: they all go through one port (the lab-router), which picks the portal or gateway
 by **host name**, so the browser must send the real name (`3scale-admin.3scale.lab.local`, ...), and
 that name must point to `127.0.0.1`. You do **not** need to edit the hosts file for this.
@@ -309,7 +377,7 @@ Nothing secret is printed unless you ask for it:
 ```bash
 ./access.sh info     # URLs, host names, kubeconfig, browser setup: no secrets
 ./access.sh creds    # 3scale admin + master users and tokens, Argo CD admin, Vault root token,
-                     # Gitea user/password/token, sample application key
+                     # Gitea user/password/token, Keycloak admin, sample application key
 ./access.sh status   # port-forwards and Gitea
 ./access.sh stop     # stop the port-forwards
 eval "$(./access.sh env)"   # KUBECONFIG and the pinned tools for this shell
@@ -320,7 +388,8 @@ Where things come from:
 | Secret | Generated by | Stored in |
 |---|---|---|
 | 3scale admin/master users, passwords, access tokens | the 3scale operator | Secret `threescale/system-seed` |
-| MySQL, MinIO, Vault root token, Gitea admin password | `01-dependencies.sh` (`openssl rand`) | `$LAB_STATE_DIR/secrets.env` (600) and cluster Secrets |
+| MySQL, MinIO, Vault root token, Gitea admin password, Keycloak admin password | `01-dependencies.sh` (`openssl rand`) | `$LAB_STATE_DIR/secrets.env` (600) and cluster Secrets |
+| Secret of the client `3scale-zync` in realm `lab` | `02-deploy-3scale.sh` | `secrets.env` (`KEYCLOAK_LAB_ZYNC_SECRET`), Secret `demo/echo-oidc-issuer` |
 | Gitea API token | `01-dependencies.sh` | `$LAB_STATE_DIR/gitea-token` (600), Secret `argocd/gitea-repo-creds` |
 | Argo CD admin password | Argo CD | Secret `argocd/argocd-initial-admin-secret` |
 | Sample application key, sample user password | `02-deploy-3scale.sh` | Secrets `demo/echo-api-app-keys`, `demo/echo-api-dev-password` |
@@ -367,7 +436,8 @@ same values for all scripts of one lab.
 | `GITEA_CONTAINER` | `<cluster>-gitea` | Gitea container name (also its host name inside the cluster) |
 | `GITEA_HTTP_PORT` | `3000` | Gitea on `127.0.0.1:<port>` |
 | `GITEA_ADMIN_USER`, `GITEA_SAMPLE_REPO` | `lab-admin`, `demo-gitops` | Gitea user and sample repository |
-| `PORT_3SCALE_HTTPS`, `PORT_ARGOCD`, `PORT_VAULT` | `9443`, `8443`, `8200` | local ports of `./access.sh start` |
+| `PORT_3SCALE_HTTPS`, `PORT_ARGOCD`, `PORT_VAULT`, `PORT_KEYCLOAK` | `9443`, `8443`, `8200`, `8180` | local ports of `./access.sh start` |
+| `KEYCLOAK` | `1` | deploy Keycloak and validate OIDC (`0`: leave it out) |
 | `DEMO_NAMESPACE` | `demo` | namespace of the validation samples |
 | `CR_NAMESPACES` | `demo` | namespaces that get `threescale-provider-account` |
 | `ARGOCD_3SCALE_HEALTH_CHECKS` | `1` | install the Argo CD health checks |
@@ -407,6 +477,7 @@ digest where the upstream tag moves).
 | External Secrets Operator | chart 2.13.0 (app v2.13.0) | chart sha256 verified, `ghcr.io/external-secrets/external-secrets` |
 | Vault | chart 0.34.1, `hashicorp/vault:2.0.4` | chart sha256 verified; dev mode |
 | Gitea | 1.24.7 | `docker.io/gitea/gitea:1.24.7`, by digest |
+| Keycloak | 26.8.2 | `quay.io/keycloak/keycloak:26.8.2`, by digest; dev mode (`start-dev`, H2 on a volume) |
 | 3scale operator | `3scale-2.16.4-GA` (commit `a588e8cd4f90`) | github.com/3scale/3scale-operator, built locally |
 | system (porta) | `quay.io/3scale/porta:3scale-2.16-stable` | moving tag, pinned by digest `sha256:41047078b56c...` |
 | backend (apisonator) | `quay.io/3scale/apisonator:3scale-2.16-stable` | moving tag, digest `sha256:4d17863a5bcc...` |
@@ -448,12 +519,14 @@ access.sh                   port-forwards, info, credentials (on request), shell
 teardown.sh                 remove the lab (PURGE=1: everything)
 config.env                  settings (environment variables win)
 versions.env                pinned versions, checksums, image digests
-lib/common.sh               shared helpers (logging, rendering, secrets handling)
+lib/common.sh               shared helpers (logging, rendering, secrets handling, keycloak_api, keycloak_realm)
 manifests/platform/         ClusterSecretStore for Vault
+manifests/keycloak/         Keycloak (namespace, volume, Deployment, Service)
 manifests/openshift/        Route CRD (vendored), stub CRDs
 manifests/threescale/       namespaces, databases + MinIO, lab-router + route-admitter, APIManager, toolbox
 manifests/operator/         operator Deployment, RBAC generated from the release tag
-manifests/samples/          validation sample: echo-api Backend/Product/Account/User/Application/Auth/Promote
+manifests/samples/          validation samples: echo-api Backend/Product/Account/User/Application/Auth/Promote,
+                            echo-oidc Product + Application (Keycloak)
 manifests/selfcheck/        Vault/External Secrets and Gitea/Argo CD self-check
 extras/                     Argo CD health checks for the 3scale capability CRDs
 examples/                   generic examples (ExternalSecret, Argo CD Application, Product in another namespace)
